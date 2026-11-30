@@ -82,10 +82,11 @@ func (m fleetModel) handleZoomKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "r", "p", " ", "c", "s",
 		// Feed scrolling belongs to the embedded view: the fleet cursor is not
-		// on screen here, so the arrows are free to move through its history.
+		// on screen here, so the arrows are free to move through its history,
+		// and to move the feed cursor while the diff pane is open.
 		"up", "down", "k", "j", "shift+up", "shift+down", "pgup", "pgdown", "home", "end",
 		// The diff pane and its keys.
-		"d", "f", "tab", "shift+tab", "ctrl+d", "ctrl+u":
+		"d", "tab", "shift+tab", "ctrl+d", "ctrl+u":
 		_, cmd := m.zoom.Update(msg)
 		m.zoomDiff = m.zoom.previewOn
 		return m, cmd

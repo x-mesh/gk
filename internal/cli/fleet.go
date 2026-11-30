@@ -1937,6 +1937,11 @@ func runFleetTUI(ctx context.Context, cmd *cobra.Command, runner *git.ExecRunner
 	}
 	defer m.ws.Close()
 	m.feed, m.prevSigs, _ = applyFeedDiff(m.prevSigs, initial, nil, m.now)
+	// The zoom's diff pane has backgrounds that differ on a light and on a dark
+	// terminal. lipgloss asks the terminal which it is the first time such a
+	// colour renders, and inside bubbletea that answer races the key reader
+	// (see runChangeWatch). Ask before bubbletea owns stdin.
+	_ = lipgloss.HasDarkBackground()
 	prog := tea.NewProgram(
 		m,
 		tea.WithContext(ctx),

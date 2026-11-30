@@ -625,14 +625,21 @@ type changeWatchModel struct {
 	showDash  bool
 	dashFrame string
 
-	// Diff preview pane ([d]): the diff of one changed file beside or below
-	// the feed. previewPin is the file the user pinned; "" follows the newest
-	// feed event. previewScroll is the first diff row on show.
+	// Diff preview pane ([d]): the changed files as blocks, beside or below
+	// the feed. preview is the read of the now block, the file of the newest
+	// feed event, and selPreview the read of the block under the feed cursor.
+	// previewScroll and selScroll are the first diff row on show of each.
 	previewOn      bool
-	previewPin     string
 	preview        changePreview
 	previewScroll  int
+	selPreview     changePreview
+	selScroll      int
 	previewLoading bool
+	// feedCursor is on while a feed row is picked, and feedSel is that row,
+	// counted from the newest event as feedOffset is. Off, the pane follows
+	// the feed.
+	feedCursor bool
+	feedSel    int
 
 	// Embedded mode: `gk fleet` hosts this model as its zoom view, inside the
 	// fleet program. Fleet drives every refresh (this model arms no tick or fs
@@ -925,6 +932,7 @@ func (m *changeWatchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// A reader scrolled back keeps the lines they are reading; only a
 			// feed that is following the tail moves with it.
 			m.feedOffset = holdFeedScroll(m.feedOffset, len(msg.events))
+			m.holdCursor(len(msg.events))
 		}
 		m.files, m.added, m.removed = rollupSnapshot(msg.curr)
 		return m, m.previewCmd()
@@ -952,6 +960,7 @@ func (m *changeWatchModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		m.events = nil
 		m.feedOffset = 0
+		m.feedCursor, m.feedSel = false, 0
 		return m, nil
 	// Feed scrolling. Nothing else in this view owns the arrows, so they take
 	// the single-line step; 'end' returns to the live tail.
@@ -1019,6 +1028,7 @@ func (m *changeWatchModel) View() string {
 	// Clamp before anything renders: the divider reports the scroll position,
 	// so it must not announce a position the body is about to correct.
 	m.feedOffset = clampFeedOffset(m.feedOffset, len(m.events), lay.feedRows)
+	m.keepCursorOnScreen()
 	body := m.divider(lay.feedWidth) + "\n" + m.feedBody(lay.feedRows, lay.feedWidth)
 	if lay.paneRows > 0 {
 		body = m.joinPreview(body, lay)
@@ -1168,27 +1178,58 @@ func (m *changeWatchModel) feedBody(budget, width int) string {
 	}
 	// Show the window that fits the budget — the newest events at the bottom,
 	// or the slice the reader scrolled back to.
-	visible := m.events
+	visible, start := m.events, 0
 	if budget > 0 && len(visible) > budget {
 		end := len(visible) - clampFeedOffset(m.feedOffset, len(visible), budget)
-		start := end - budget
+		start = end - budget
 		if start < 0 {
 			start = 0
 		}
 		visible = visible[start:end]
 	}
+	cursorRow, nowRow := m.feedMarks()
 	var b strings.Builder
 	for i, e := range visible {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString(renderEvent(e, width))
+		lead := "   "
+		switch start + i {
+		case cursorRow:
+			lead = " " + lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true).Render("▸") + " "
+		case nowRow:
+			lead = " " + lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Bold(true).Render("●") + " "
+		}
+		b.WriteString(renderEvent(e, width, lead))
 	}
 	return b.String()
 }
 
-// renderEvent renders one feed row for a feed of width columns.
-func renderEvent(e changeEvent, width int) string {
+// feedMarks are the feed rows the open diff pane points at, as indexes into
+// m.events, and -1 for none: the row the cursor is on, and the newest row of
+// the file of the now block. They tie the blocks of the pane to the feed.
+func (m *changeWatchModel) feedMarks() (cursorRow, nowRow int) {
+	cursorRow, nowRow = -1, -1
+	if !m.previewOn {
+		return cursorRow, nowRow
+	}
+	if m.feedCursor && m.feedSel < len(m.events) {
+		cursorRow = len(m.events) - 1 - m.feedSel
+	}
+	if now := m.previewTarget(); now != "" {
+		for i := len(m.events) - 1; i >= 0; i-- {
+			if m.events[i].path == now && !m.events[i].cleared {
+				nowRow = i
+				break
+			}
+		}
+	}
+	return cursorRow, nowRow
+}
+
+// renderEvent renders one feed row for a feed of width columns. lead is the
+// three columns before the timestamp, where the diff pane puts its marks.
+func renderEvent(e changeEvent, width int, lead string) string {
 	dim := lipgloss.NewStyle().Faint(true)
 	ts := dim.Render(e.ts.Format(changeTSFormat))
 	glyph := styleGlyph(e)
@@ -1221,7 +1262,7 @@ func renderEvent(e changeEvent, width int) string {
 	if e.note != "" {
 		note = "  " + dim.Render(e.note)
 	}
-	return fmt.Sprintf("   %s  %s %s%s%s%s", ts, glyph, path, symPart, stat, note)
+	return fmt.Sprintf("%s%s  %s %s%s%s%s", lead, ts, glyph, path, symPart, stat, note)
 }
 
 func styleGlyph(e changeEvent) string {
@@ -1264,11 +1305,7 @@ func (m *changeWatchModel) keyBar() string {
 	keys := "   [s] status  [d] diff  [r] refresh  [p] pause  [c] clear  [↑↓] scroll"
 	if m.previewOn {
 		// The pane's keys come first: a narrow terminal cuts the end of the bar.
-		pin := "[f] pin"
-		if m.previewPin != "" {
-			pin = "[f] follow"
-		}
-		keys = "   [d] diff off  " + pin + "  [tab] file  [^d/^u] diff scroll  [↑↓] feed  [s] status  [r] refresh  [p] pause  [c] clear"
+		keys = "   [d] diff off  [↑↓] pick  [tab] file  [end] follow  [^d/^u] diff scroll  [s] status  [r] refresh  [p] pause  [c] clear"
 	}
 	// Embedded (fleet zoom): navigation keys live on the fleet breadcrumb
 	// above; the interval keys are dropped because fleet drives the cadence.

@@ -107,15 +107,16 @@ func TestRenderKeepsAnEditWholeAtTheRowLimit(t *testing.T) {
 		{Lines: []diff.DiffLine{
 			{Kind: diff.LineDeleted, Content: "\treturn 1", OldNum: 1},
 			{Kind: diff.LineAdded, Content: "\treturn 10", NewNum: 1},
+			{Kind: diff.LineContext, Content: "\t// after the edit", OldNum: 2, NewNum: 2},
 		}},
 		{Lines: []diff.DiffLine{{Kind: diff.LineContext, Content: "}", OldNum: 9, NewNum: 9}}},
 	}}
 	p.render(f, false)
 	shown := strings.Join(p.rows[changePreviewMaxRows-1:], "\n")
-	if strings.Contains(shown, "return") || strings.Contains(shown, "⋯") {
+	if strings.Contains(shown, "return") || strings.Contains(shown, "after the edit") || strings.Contains(shown, "⋯") {
 		t.Errorf("rows past the limit show part of the diff:\n%s", shown)
 	}
-	if len(p.rows) != changePreviewMaxRows || !strings.Contains(p.rows[len(p.rows)-1], "3 more lines not shown") {
+	if len(p.rows) != changePreviewMaxRows || !strings.Contains(p.rows[len(p.rows)-1], "4 more lines not shown") {
 		t.Errorf("%d rows, last %q", len(p.rows), p.rows[len(p.rows)-1])
 	}
 }

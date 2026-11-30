@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -480,4 +482,55 @@ func firstFeedPath(t *testing.T, view string) string {
 	}
 	t.Fatalf("no feed row found in frame:\n%s", view)
 	return ""
+}
+
+func TestIsEditorTempPath(t *testing.T) {
+	temp := []string{
+		".AGENTS.md.swp", "docs/.commands.md.swo", "internal/cli/.watch.go.swn", ".swp", // vim swap files
+		"notes.md~", "internal/cli/watch.go~", // backup copies
+		".#watch.go", "internal/cli/#watch.go#", // Emacs lock and autosave
+		"watch.go___jb_tmp___", "internal/watch.go___jb_old___", // JetBrains safe write
+	}
+	for _, p := range temp {
+		if !isEditorTempPath(p) {
+			t.Errorf("%q is a file of an editor, and is not taken for one", p)
+		}
+	}
+	source := []string{
+		"AGENTS.md", "main.swp.go", "notes.swp", "a.swift", ".swiftlint.yml", ".env.sw", ".x.swq",
+		"~", "~/notes.md", "#", "##", "a#b#c", ".#", "x.go.jb_tmp", "docs/.swp/readme.md",
+	}
+	for _, p := range source {
+		if isEditorTempPath(p) {
+			t.Errorf("%q is taken for a file of an editor", p)
+		}
+	}
+}
+
+// TestChangeSnapshotLeavesOutEditorFiles covers a repository that does not
+// ignore the files an editor keeps beside the one on edit: they are not
+// changes to show. A tracked file with such a name is one.
+func TestChangeSnapshotLeavesOutEditorFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skip integration test in short mode")
+	}
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("AGENTS.md", "one\n")
+	repo.WriteFile(".tracked.swp", "kept in the repository\n")
+	repo.Commit("init")
+	repo.WriteFile("AGENTS.md", "one\ntwo\n")
+	repo.WriteFile(".AGENTS.md.swp", "b0VIM 9.1\x00\x00")
+	repo.WriteFile("AGENTS.md~", "one\n")
+	repo.WriteFile("new.md", "new\n")
+	repo.WriteFile(".tracked.swp", "changed\n")
+
+	sigs := changeSnapshot(context.Background(), &git.ExecRunner{Dir: repo.Dir}, repo.Dir)
+	var got []string
+	for p := range sigs {
+		got = append(got, p)
+	}
+	sort.Strings(got)
+	if want := []string{".tracked.swp", "AGENTS.md", "new.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("changed files = %v, want %v", got, want)
+	}
 }

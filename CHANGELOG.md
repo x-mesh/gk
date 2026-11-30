@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The change feed of `gk status --watch` and of `gk watch` leaves out the untracked files that an editor keeps next to the file on edit: Vim swap files (`.name.swp`), backup copies (`name~`), Emacs lock and autosave files (`.#name`, `#name#`), and JetBrains safe-write files. Before, a repository that does not ignore them showed them as changes, and a swap file was the newest change with each key that you typed. The `LAST CHANGE` column, the file counts, the `file-changed` events of `--events`, and the `now` block of the diff pane leave them out too. The dirty counts of `gk watch` still include them, as `git status` does. A tracked file with such a name stays in the feed.
+
 ## [0.168.0] - 2026-11-25
 
 ### Added

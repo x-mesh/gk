@@ -178,6 +178,35 @@ func TestParseWorktreeScan(t *testing.T) {
 	}
 }
 
+// TestParseWorktreeScanLeavesOutEditorFiles covers the swap file of an editor
+// in a worktree that does not ignore it: git reports it, so the dirty tally
+// has it, but it is not a change of the feed and not the last change.
+func TestParseWorktreeScanLeavesOutEditorFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"edited.go", ".edited.go.swp"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The swap file is the newest write: an editor rewrites it while the user
+	// types.
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "edited.go"), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	s := parseWorktreeScan(" M edited.go\x00?? .edited.go.swp\x00 M .tracked.swp\x00", dir)
+	if s.dirty.Unstaged != 2 || s.dirty.Untracked != 1 {
+		t.Errorf("dirty = %+v, want 2 unstaged and 1 untracked, as git reports", s.dirty)
+	}
+	if _, ok := s.sigs[".edited.go.swp"]; ok || len(s.sigs) != 2 {
+		t.Errorf("sigs = %v, want edited.go and the tracked .tracked.swp", s.sigs)
+	}
+	if s.newestPath != "edited.go" {
+		t.Errorf("newestPath = %q, want edited.go", s.newestPath)
+	}
+}
+
 // TestFleetLayoutUsesTerminalWidth locks the wide-terminal behaviour: the frame
 // spans the real width (it used to collapse back to 80 columns above 120), and
 // the slack goes to the elastic columns — a long path renders whole instead of

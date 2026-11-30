@@ -97,6 +97,9 @@ func changeSnapshot(ctx context.Context, runner *git.ExecRunner, root string) ma
 		if xy[0] == 'R' || xy[0] == 'C' {
 			i++
 		}
+		if xy == "??" && isEditorTempPath(path) {
+			continue
+		}
 		var mtime, size int64
 		if root != "" {
 			if fi, serr := os.Stat(filepath.Join(root, path)); serr == nil {
@@ -138,6 +141,34 @@ func changeSnapshot(ctx context.Context, runner *git.ExecRunner, root string) ma
 	// one — which is what makes sharing it safe.
 	worktreeStatsCache.store(root, key, sigs)
 	return sigs
+}
+
+// isEditorTempPath says whether an untracked path is a file that an editor
+// keeps beside the file on edit: a Vim swap file (".name.swp", and ".swo"
+// down to ".swa" for more sessions), a backup copy ("name~"), an Emacs lock
+// (".#name") or autosave ("#name#"), a JetBrains safe-write file. A repository
+// that does not ignore them has them in `git status`, and they are not a
+// change to show: an editor rewrites its swap file while the user types, so it
+// would be the newest change of the feed with every key. The names are those
+// an editor makes and nothing else does; a file named "notes.swp" is not one.
+// Callers ask this of untracked paths only: a tracked file is the user's.
+func isEditorTempPath(path string) bool {
+	base := path
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		base = path[i+1:]
+	}
+	n := len(base)
+	switch {
+	case n > 1 && base[n-1] == '~':
+		return true
+	case n > 2 && strings.HasPrefix(base, ".#"):
+		return true
+	case n > 2 && base[0] == '#' && base[n-1] == '#':
+		return true
+	case strings.HasSuffix(base, "___jb_tmp___"), strings.HasSuffix(base, "___jb_old___"):
+		return true
+	}
+	return n >= 4 && base[0] == '.' && base[n-4:n-1] == ".sw" && base[n-1] >= 'a' && base[n-1] <= 'p'
 }
 
 // changeProfile is one path's +/- line counts plus the function contexts its

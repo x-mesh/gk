@@ -486,6 +486,12 @@ type StatusConfig struct {
 	// content (한글/이모지/coloured glyphs). Ignored when density is
 	// "normal".
 	Layout string `mapstructure:"layout" yaml:"layout"`
+	// WatchDiff says when the diff pane of `gk status --watch`, and of the
+	// zoom of `gk watch`, is open at the start. "auto" (default) opens it on a
+	// terminal of 140 columns or more, where it fits beside the feed;
+	// "always" opens it on any terminal, below the feed on a narrow one;
+	// "never" leaves it closed. [d] opens and closes it in every mode.
+	WatchDiff string `mapstructure:"watch_diff" yaml:"watch_diff"`
 }
 
 // UIConfig controls terminal UI behaviour.
@@ -898,6 +904,7 @@ func Defaults() Config {
 			XYStyle:   "labels",
 			Density:   "normal",
 			Layout:    "bar",
+			WatchDiff: "auto",
 		},
 		UI: UIConfig{
 			Color:  "auto",

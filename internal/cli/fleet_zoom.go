@@ -42,11 +42,17 @@ func (m fleetModel) openZoom(path string) (tea.Model, tea.Cmd) {
 	zm.gen = m.zoomGen
 	zm.fsLive = m.ws.hasWatcher(path)
 	zm.captureDash = captureStatusFrameFor(path)
-	zm.previewOn = m.zoomDiff
+	zm.previewOn, zm.previewAuto = m.zoomDiff, m.zoomDiffAuto
+	zm.err = m.zoomDiffErr
 	zm.width, zm.height = m.width, zoomBodyHeight(m.height)
+	preview := zm.autoPreview()
+	m.zoomDiff = zm.previewOn
 	m.zoom = zm
 	m.zoomPath = path
 	m.cursorTo(path)
+	if preview != nil {
+		return m, tea.Batch(zm.refreshCmd(), preview)
+	}
 	return m, zm.refreshCmd()
 }
 
@@ -82,12 +88,13 @@ func (m fleetModel) handleZoomKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "r", "p", " ", "c", "s",
 		// Feed scrolling belongs to the embedded view: the fleet cursor is not
-		// on screen here, so the arrows are free to move through its history.
+		// on screen here, so the arrows are free to move through its history,
+		// and to move the feed cursor while the diff pane is open.
 		"up", "down", "k", "j", "shift+up", "shift+down", "pgup", "pgdown", "home", "end",
 		// The diff pane and its keys.
-		"d", "f", "tab", "shift+tab", "ctrl+d", "ctrl+u":
+		"d", "tab", "shift+tab", "ctrl+d", "ctrl+u":
 		_, cmd := m.zoom.Update(msg)
-		m.zoomDiff = m.zoom.previewOn
+		m.zoomDiff, m.zoomDiffAuto = m.zoom.previewOn, m.zoom.previewAuto
 		return m, cmd
 	}
 	return m, nil

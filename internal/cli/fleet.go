@@ -1455,9 +1455,14 @@ type fleetModel struct {
 	zoom     *changeWatchModel
 	zoomPath string
 	zoomGen  int
-	// zoomDiff keeps the zoom's diff pane ([d]) open from one zoom to the
-	// next: each hop and each re-entry builds a new embedded model.
-	zoomDiff bool
+	// zoomDiff and zoomDiffAuto keep the state of the zoom's diff pane ([d])
+	// from one zoom to the next: each hop and each re-entry builds a new
+	// embedded model. They start from status.watch_diff.
+	zoomDiff     bool
+	zoomDiffAuto bool
+	// zoomDiffErr is shown in the header of the zoom: status.watch_diff holds
+	// a value that is not one of its modes.
+	zoomDiffErr error
 
 	// view controls: filter ('f' cycle: all→busy→stuck) and sort ('s' cycle:
 	// default→activity→status) apply to the rendered view only — entries and
@@ -1584,7 +1589,9 @@ func (m fleetModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.WindowSizeMsg:
 			m.width, m.height = msg.Width, msg.Height
 			m.zoom.width, m.zoom.height = msg.Width, zoomBodyHeight(msg.Height)
-			return m, nil
+			cmd := m.zoom.autoPreview()
+			m.zoomDiff = m.zoom.previewOn
+			return m, cmd
 		case fleetClockMsg:
 			// One clock drives both views: advance fleet's, mirror the zoom's.
 			m.now = time.Time(msg)
@@ -1936,7 +1943,13 @@ func runFleetTUI(ctx context.Context, cmd *cobra.Command, runner *git.ExecRunner
 		notify: fleetNotifyConfig(),
 	}
 	defer m.ws.Close()
+	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffErr = watchDiffStart()
 	m.feed, m.prevSigs, _ = applyFeedDiff(m.prevSigs, initial, nil, m.now)
+	// The zoom's diff pane has backgrounds that differ on a light and on a dark
+	// terminal. lipgloss asks the terminal which it is the first time such a
+	// colour renders, and inside bubbletea that answer races the key reader
+	// (see runChangeWatch). Ask before bubbletea owns stdin.
+	_ = lipgloss.HasDarkBackground()
 	prog := tea.NewProgram(
 		m,
 		tea.WithContext(ctx),

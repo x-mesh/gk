@@ -72,6 +72,13 @@ status:
   # Overridable per call via `--xy-style`.
   xy_style: labels
 
+  # When the diff pane of `gk status --watch` and of the zoom of `gk watch`
+  # is open at the start. [d] opens and closes it in every mode.
+  #   auto (default) → open on a terminal of 140 columns or more
+  #   always         → open on any terminal (below the feed on a narrow one)
+  #   never          → closed
+  watch_diff: auto
+
 ui:
   # Color mode: "auto", "always", "never". NO_COLOR env is always respected.
   color: auto

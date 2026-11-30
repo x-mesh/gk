@@ -164,6 +164,12 @@ func parseWorktreeScan(raw, root string) worktreeScan {
 			}
 		}
 
+		// The tally above is what git reports. The swap file of an editor is in
+		// it, but it is not a change of the feed, and not the last change.
+		if x == '?' && y == '?' && isEditorTempPath(path) {
+			continue
+		}
+
 		// mtime 0 = not on disk (e.g. a staged delete): it gets a signature —
 		// deletions are changes — but never wins the newest-change slot.
 		// (time.Time{}.UnixNano() is a large negative sentinel, not 0.)

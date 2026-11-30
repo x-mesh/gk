@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
@@ -58,10 +59,13 @@ type previewOldWord struct {
 // previewCaret marks the place of deleted words that no word replaced.
 const previewCaret = "‸"
 
-// newPreviewEdit lays out an edited line in the compact form. ok is false for
-// a pair of lines the form cannot show, which then keep the pair form: lines
-// that differ in space only or have no word in common, lines whose difference
-// is not in the text on show, and lines whose deleted words would run into one
+// newPreviewEdit lays out an edited line in the compact form, from the two
+// lines as the file has them. The words are compared before the tabs are laid
+// out: a tab is one byte of the line and up to changePreviewTabWidth columns
+// of the row, so a line of tabs within the bytes of a line that is compared
+// would be past them once laid out. ok is false for a pair of lines the form
+// cannot show, which then keep the pair form: lines that differ in space only
+// or have no word in common, and lines whose deleted words would run into one
 // another on the row over the line.
 func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 	oldSpans, newSpans := changedWordSpans(oldText, newText)
@@ -72,6 +76,7 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 	var b strings.Builder
 	col := 0
 	write := func(s string) {
+		s = previewExpand(s, col)
 		b.WriteString(s)
 		col += runewidth.StringWidth(s)
 	}
@@ -95,7 +100,7 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 			added += newText[newSpans[ni].Start:min(newSpans[ni].End, len(newText))]
 			ni++
 		}
-		gone = strings.TrimSpace(gone)
+		gone = strings.TrimSpace(previewExpand(gone, 0))
 		word := strings.TrimSpace(added)
 		at := col
 		switch {
@@ -105,8 +110,9 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 			lead := strings.Index(added, word)
 			write(added[:lead])
 			at = col
-			e.marks = append(e.marks, previewMark{start: b.Len(), end: b.Len() + len(word)})
+			start := b.Len()
 			write(word)
+			e.marks = append(e.marks, previewMark{start: start, end: b.Len()})
 			touch(at, col)
 			write(added[lead+len(word):])
 		case gone != "":
@@ -158,6 +164,29 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 		}
 	}
 	return e, true
+}
+
+// previewExpand makes a piece of a line safe for a pane cell, as previewText
+// does for a line, when the piece starts at column col: a tab becomes spaces
+// up to the next tab stop, and the other control characters are dropped.
+func previewExpand(s string, col int) string {
+	if !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			n := changePreviewTabWidth - col%changePreviewTabWidth
+			b.WriteString(strings.Repeat(" ", n))
+			col += n
+		case unicode.IsControl(r):
+		default:
+			b.WriteRune(r)
+			col += runewidth.RuneWidth(r)
+		}
+	}
+	return b.String()
 }
 
 // shift is the columns of text left out at its start for a row of cols

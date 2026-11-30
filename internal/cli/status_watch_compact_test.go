@@ -42,9 +42,10 @@ func TestNewPreviewEdit(t *testing.T) {
 			over:  [][2]string{{"0.2s.", "0.2sdsd"}},
 		},
 		{
+			// The tab is laid out to the tab stop in the row.
 			name:  "two words of one line",
-			old:   "    return fetch(ctx, id, time.Hour)",
-			new:   "    return load(ctx, id, cfg.TTL)",
+			old:   "\treturn fetch(ctx, id, time.Hour)",
+			new:   "\treturn load(ctx, id, cfg.TTL)",
 			lower: "   3  ~     return load(ctx, id, cfg.TTL)",
 			over:  [][2]string{{"fetch(ctx,", "load(ctx,"}, {"time.Hour)", "cfg.TTL)"}},
 		},
@@ -457,6 +458,74 @@ func TestRenderCompactShowsAChangeFarInALine(t *testing.T) {
 			if w := lipgloss.Width(row); w > cell {
 				t.Errorf("cell %d: a row of %d columns", cell, w)
 			}
+		}
+	}
+}
+
+// TestRenderCompactKeepsALineOfTabsWhole covers a line that is within the
+// bytes of a line that is compared and far wider on screen: a tab is one byte
+// and up to four columns. The compact form is laid out from the whole of such
+// a line, so a change at its end is on show.
+func TestRenderCompactKeepsALineOfTabsWhole(t *testing.T) {
+	prefix := strings.Repeat("\t", 1024) // 1 KB, 4096 columns
+	if len(prefix)+len("value := before") > pairMaxLineBytes {
+		t.Fatalf("the line is over the bytes of a line that is compared")
+	}
+	h := diff.Hunk{OldStart: 1, NewStart: 1, Lines: []diff.DiffLine{
+		{Kind: diff.LineDeleted, Content: prefix + "value := before", OldNum: 1},
+		{Kind: diff.LineAdded, Content: prefix + "value := after", NewNum: 1},
+	}}
+	p := changePreview{path: "a.go", compact: true}
+	p.render(&diff.DiffFile{NewPath: p.path, AddedLines: 1, DeletedLines: 1, Hunks: []diff.Hunk{h}}, false)
+	if p.changed != 1 || len(p.rows) != 2 || p.edits[1].edit == nil {
+		t.Fatalf("%d rows, %d edited lines: the edit is not in the compact form", len(p.rows), p.changed)
+	}
+	upper, lower := p.row(0, 100), p.row(1, 100)
+	if at, over := column(lower, "after"), column(upper, "before"); at < 0 || over != at {
+		t.Errorf("the deleted word at column %d, the new word at %d:\n%q\n%q", over, at, upper, lower)
+	}
+}
+
+func TestPreviewExpand(t *testing.T) {
+	cases := []struct {
+		s    string
+		col  int
+		want string
+	}{
+		{"plain text", 3, "plain text"},
+		{"\tx", 0, "    x"},
+		{"\tx", 1, "   x"},  // to the next tab stop, from where the piece starts
+		{"\tx", 4, "    x"}, // on a tab stop: a whole tab
+		{"a\tb\tc", 0, "a   b   c"},
+		{"한\tx", 0, "한  x"}, // a character of two columns before the tab
+		{"line\r", 0, "line"},
+		{"a\x1b[31mb", 0, "a[31mb"}, // no escape sequence reaches the terminal
+	}
+	for _, tc := range cases {
+		if got := previewExpand(tc.s, tc.col); got != tc.want {
+			t.Errorf("previewExpand(%q, %d) = %q, want %q", tc.s, tc.col, got, tc.want)
+		}
+	}
+}
+
+// TestRenderCompactLeavesAHugeLineAsAPair covers lines over the bytes of a
+// line that is compared. They are one edit only when they differ in space, at
+// any length, and such a line is not laid out for the compact form: it keeps
+// the two rows, each with the columns a row keeps.
+func TestRenderCompactLeavesAHugeLineAsAPair(t *testing.T) {
+	long := strings.Repeat("min.js();", pairMaxLineBytes) // 9 times the limit
+	h := diff.Hunk{OldStart: 1, NewStart: 1, Lines: []diff.DiffLine{
+		{Kind: diff.LineDeleted, Content: long, OldNum: 1},
+		{Kind: diff.LineAdded, Content: "  " + long, NewNum: 1},
+	}}
+	p := changePreview{path: "min.js", compact: true}
+	p.render(&diff.DiffFile{NewPath: p.path, AddedLines: 1, DeletedLines: 1, Hunks: []diff.Hunk{h}}, false)
+	if p.changed != 1 || len(p.rows) != 2 || p.edits[0].edit != nil || !strings.Contains(p.rows[0], "┌-") {
+		t.Fatalf("%d rows, %d edited lines, first row %.40q", len(p.rows), p.changed, p.rows[0])
+	}
+	for i, row := range p.rows {
+		if w := lipgloss.Width(row); w > changePreviewMaxCols+16 {
+			t.Errorf("row %d is %d columns wide", i, w)
 		}
 	}
 }

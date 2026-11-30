@@ -52,14 +52,8 @@ const (
 	changePreviewMaxBytes = 1 << 20
 	// changePreviewMaxCols bounds one row. A minified file is one line of
 	// megabytes, and the pane measures each row on show at every redraw.
-	changePreviewMaxCols = 400
-	// changePreviewEditMaxCols bounds an edited line in the compact form,
-	// which is laid out whole: a change far in a long line is what the form
-	// is for, and the row is cut to the pane when it is drawn. Only lines of
-	// pairMaxLineBytes at most are edits of one another, so this is the
-	// length of the longest of them.
-	changePreviewEditMaxCols = pairMaxLineBytes
-	changePreviewTabWidth    = 4
+	changePreviewMaxCols  = 400
+	changePreviewTabWidth = 4
 	// changePreviewBlockHead is the rows of a block over its diff: the file,
 	// and the summary of its change.
 	changePreviewBlockHead = 2
@@ -402,12 +396,14 @@ func (p *changePreview) renderHunk(h diff.Hunk, budget *int) (left int) {
 				// computed after previewText.
 				oldText, newText := previewText(dels[s.del].Content), previewText(adds[s.add].Content)
 				var edit *previewEdit
-				if p.compact {
-					// Past the columns a row keeps, too: the row is cut to
-					// the pane when it is drawn, from where the line changed.
-					edit, _ = newPreviewEdit(adds[s.add].NewNum,
-						previewTextCols(dels[s.del].Content, changePreviewEditMaxCols),
-						previewTextCols(adds[s.add].Content, changePreviewEditMaxCols))
+				if oldLine, newLine := dels[s.del].Content, adds[s.add].Content; p.compact &&
+					len(oldLine) <= pairMaxLineBytes && len(newLine) <= pairMaxLineBytes {
+					// From the lines as they are, not from the columns a row
+					// keeps: the row is cut to the pane when it is drawn, from
+					// where the line changed. Lines that differ in space only
+					// are one edit at any length, and one of megabytes is not
+					// laid out.
+					edit, _ = newPreviewEdit(adds[s.add].NewNum, oldLine, newLine)
 				}
 				// The rows of an edit are shown together or not at all: the
 				// old row alone reads as a line that was deleted. They are two
@@ -563,20 +559,15 @@ func (p changePreview) funcAt(row int) string {
 // spaces up to the next tab stop and the other control characters are
 // dropped: ESC, and the C1 range, where U+009B starts an escape sequence too.
 func previewText(s string) string {
-	return previewTextCols(s, changePreviewMaxCols)
-}
-
-// previewTextCols is previewText with a limit of maxCols columns.
-func previewTextCols(s string, maxCols int) string {
 	var b strings.Builder
 	col := 0
 	for _, r := range s {
-		if col >= maxCols {
+		if col >= changePreviewMaxCols {
 			break
 		}
 		switch {
 		case r == '\t':
-			n := min(changePreviewTabWidth-col%changePreviewTabWidth, maxCols-col)
+			n := min(changePreviewTabWidth-col%changePreviewTabWidth, changePreviewMaxCols-col)
 			b.WriteString(strings.Repeat(" ", n))
 			col += n
 		case unicode.IsControl(r):
@@ -584,7 +575,7 @@ func previewTextCols(s string, maxCols int) string {
 			// A rune of two columns does not fit in the last column: the row
 			// ends before it.
 			w := runewidth.RuneWidth(r)
-			if col+w > maxCols {
+			if col+w > changePreviewMaxCols {
 				return b.String()
 			}
 			b.WriteRune(r)

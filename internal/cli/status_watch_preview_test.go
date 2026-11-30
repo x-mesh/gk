@@ -1137,3 +1137,213 @@ func TestChangeWatchPreviewBlockTakesItsRead(t *testing.T) {
 		t.Errorf("the block under the cursor lost the rows of a.go:\n%s", pane)
 	}
 }
+
+func TestWatchDiffDefault(t *testing.T) {
+	cases := []struct {
+		mode         string
+		on, auto, ok bool
+	}{
+		{"", false, true, true},
+		{"auto", false, true, true},
+		{" Auto ", false, true, true},
+		{"always", true, false, true},
+		{"ALWAYS", true, false, true},
+		{"never", false, false, true},
+		// The words for a switch. A YAML `true` and `false` arrive as "1"
+		// and "0".
+		{"on", true, false, true},
+		{"yes", true, false, true},
+		{"true", true, false, true},
+		{"1", true, false, true},
+		{"off", false, false, true},
+		{"no", false, false, true},
+		{"false", false, false, true},
+		{"0", false, false, true},
+		// Not a mode: the default, and the caller is told.
+		{"sometimes", false, true, false},
+		{"nevr", false, true, false},
+	}
+	for _, tc := range cases {
+		if on, auto, ok := watchDiffDefault(tc.mode); on != tc.on || auto != tc.auto || ok != tc.ok {
+			t.Errorf("watchDiffDefault(%q) = on %v, auto %v, ok %v; want on %v, auto %v, ok %v", tc.mode, on, auto, ok, tc.on, tc.auto, tc.ok)
+		}
+	}
+}
+
+// TestWatchDiffStartReadsTheConfig covers the way from a config file to the
+// start of the pane: the values as a user writes them in YAML, and the error
+// that the header shows for a value that is not a mode.
+func TestWatchDiffStartReadsTheConfig(t *testing.T) {
+	cases := []struct {
+		yaml     string
+		on, auto bool
+		bad      bool
+	}{
+		{"", false, true, false},
+		{"status:\n  watch_diff: auto\n", false, true, false},
+		{"status:\n  watch_diff: always\n", true, false, false},
+		{"status:\n  watch_diff: never\n", false, false, false},
+		{"status:\n  watch_diff: off\n", false, false, false},
+		{"status:\n  watch_diff: false\n", false, false, false},
+		{"status:\n  watch_diff: on\n", true, false, false},
+		{"status:\n  watch_diff: true\n", true, false, false},
+		{"status:\n  watch_diff: nevr\n", false, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.yaml, func(t *testing.T) {
+			// The global config of a home of its own, read from a directory
+			// that is no repository: nothing of this machine is in the load.
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+			t.Chdir(dir)
+			if tc.yaml != "" {
+				cfgDir := filepath.Join(dir, "xdg", "gk")
+				if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(tc.yaml), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			on, auto, err := watchDiffStart()
+			if on != tc.on || auto != tc.auto || (err != nil) != tc.bad {
+				t.Fatalf("start = on %v, auto %v, err %v; want on %v, auto %v, error %v", on, auto, err, tc.on, tc.auto, tc.bad)
+			}
+			if tc.bad && !strings.Contains(err.Error(), `"nevr"`) {
+				t.Errorf("the error does not name the value: %v", err)
+			}
+		})
+	}
+}
+
+// TestChangeWatchAutoPreview covers status.watch_diff "auto": the pane is
+// open on a terminal that holds it beside the feed and closed on one that
+// does not, until [d] makes the choice the user's.
+func TestChangeWatchAutoPreview(t *testing.T) {
+	m := previewModel(t, t.TempDir(), 0, 0)
+	m.previewAuto = true
+	sig := fileSig{xy: " M", mtime: 1}
+	m.prev = map[string]fileSig{"a.go": sig, "b.go": sig}
+	m.events = []changeEvent{{ts: time.Unix(1000, 0), path: "a.go"}, {ts: time.Unix(2000, 0), path: "b.go"}}
+	size := func(w, h int) {
+		t.Helper()
+		m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+		m.previewLoading = false // the read is not run here
+	}
+	want := func(step string, on, auto bool) {
+		t.Helper()
+		if m.previewOn != on || m.previewAuto != auto {
+			t.Fatalf("%s: pane on %v, auto %v; want on %v, auto %v", step, m.previewOn, m.previewAuto, on, auto)
+		}
+	}
+
+	want("size not known", false, true)
+	size(160, 40)
+	want("160 columns", true, true)
+	size(139, 40)
+	want("139 columns", false, true)
+	size(140, 40)
+	want("140 columns", true, true)
+	size(160, 9)
+	want("too few rows for the pane", false, true)
+
+	// A pane that closes for the width leaves no row picked: the arrows are
+	// the feed's again.
+	size(160, 40)
+	m.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	m.previewLoading = false
+	if !m.feedCursor {
+		t.Fatalf("the open pane has no cursor")
+	}
+	size(120, 40)
+	want("120 columns", false, true)
+	if m.feedCursor || m.preview.path != "" {
+		t.Errorf("the closed pane left a picked row or a read")
+	}
+
+	// [d] is the user's choice: the width does not undo it, either way.
+	m.handleKey(keyMsg("d"))
+	m.previewLoading = false
+	want("[d] on a narrow terminal", true, false)
+	size(100, 30)
+	want("narrower still", true, false)
+	m.handleKey(keyMsg("d"))
+	want("[d] again", false, false)
+	size(200, 50)
+	want("a wide terminal after [d]", false, false)
+
+	// The other modes do not follow the width.
+	m.previewOn, m.previewAuto, _ = watchDiffDefault("never")
+	size(200, 50)
+	want("never", false, false)
+	m.previewOn, m.previewAuto, _ = watchDiffDefault("always")
+	size(100, 30)
+	m.previewLoading = false
+	want("always", true, false)
+}
+
+// TestFleetZoomAutoPreview covers the default in the zoom of `gk watch`: the
+// fleet keeps it from one zoom to the next, a resize applies it, and [d] ends
+// it for the zooms that follow.
+func TestFleetZoomAutoPreview(t *testing.T) {
+	m := zoomTestModel() // 100 columns
+	m.zoomDiff, m.zoomDiffAuto, _ = watchDiffDefault("auto")
+	model, _ := m.openZoom("/wt/b")
+	fm := model.(fleetModel)
+	if fm.zoom.previewOn || !fm.zoom.previewAuto {
+		t.Fatalf("zoom at 100 columns: pane on %v, auto %v", fm.zoom.previewOn, fm.zoom.previewAuto)
+	}
+
+	model, _ = fm.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	fm = model.(fleetModel)
+	if !fm.zoom.previewOn || !fm.zoomDiff || !fm.zoomDiffAuto {
+		t.Fatalf("after a resize to 160 columns: pane on %v, kept %v, auto %v", fm.zoom.previewOn, fm.zoomDiff, fm.zoomDiffAuto)
+	}
+
+	// A hop to another worktree opens on the same default.
+	model, _ = fm.handleZoomKey(keyMsg("]"))
+	fm = model.(fleetModel)
+	if fm.zoomPath == "/wt/b" || !fm.zoom.previewOn || !fm.zoom.previewAuto {
+		t.Errorf("after ]: path %q, pane on %v, auto %v", fm.zoomPath, fm.zoom.previewOn, fm.zoom.previewAuto)
+	}
+
+	// [d] closes the pane, and the width does not open it again: not on a
+	// resize, not on a hop, not on a re-entry.
+	model, _ = fm.handleZoomKey(keyMsg("d"))
+	fm = model.(fleetModel)
+	if fm.zoom.previewOn || fm.zoomDiff || fm.zoomDiffAuto {
+		t.Fatalf("after [d]: pane on %v, kept %v, auto %v", fm.zoom.previewOn, fm.zoomDiff, fm.zoomDiffAuto)
+	}
+	model, _ = fm.Update(tea.WindowSizeMsg{Width: 200, Height: 50})
+	fm = model.(fleetModel)
+	model, _ = fm.handleZoomKey(keyMsg("]"))
+	fm = model.(fleetModel)
+	if fm.zoom.previewOn || fm.zoom.previewAuto {
+		t.Errorf("after [d], a resize and a hop: pane on %v, auto %v", fm.zoom.previewOn, fm.zoom.previewAuto)
+	}
+	model, _ = fm.handleZoomKey(keyMsg("esc"))
+	fm = model.(fleetModel)
+	model, _ = fm.openZoom("/wt/b")
+	fm = model.(fleetModel)
+	if fm.zoom.previewOn || fm.zoom.previewAuto {
+		t.Errorf("a re-entry after [d]: pane on %v, auto %v", fm.zoom.previewOn, fm.zoom.previewAuto)
+	}
+
+	// "always" opens the zoom's pane on a narrow terminal too.
+	m = zoomTestModel()
+	m.zoomDiff, m.zoomDiffAuto, _ = watchDiffDefault("always")
+	model, _ = m.openZoom("/wt/b")
+	if fm = model.(fleetModel); !fm.zoom.previewOn || fm.zoom.previewAuto {
+		t.Errorf("always at 100 columns: pane on %v, auto %v", fm.zoom.previewOn, fm.zoom.previewAuto)
+	}
+
+	// A value of the config that is not a mode shows in the header of the
+	// zoom.
+	m = zoomTestModel()
+	m.zoomDiffErr = fmt.Errorf("status.watch_diff: unknown value %q", "nevr")
+	model, _ = m.openZoom("/wt/b")
+	if fm = model.(fleetModel); !strings.Contains(fm.View(), `unknown value "nevr"`) {
+		t.Errorf("the zoom does not show the error of the config:\n%s", fm.View())
+	}
+}

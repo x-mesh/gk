@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 
+	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/diff"
 	"github.com/x-mesh/gk/internal/git"
 )
@@ -714,14 +715,8 @@ func (m *changeWatchModel) applyPreview(msg changePreviewMsg) tea.Cmd {
 // pane open the feed has a cursor, and the keys that scroll the feed move it.
 func (m *changeWatchModel) handlePreviewKey(key string) (cmd tea.Cmd, ok bool) {
 	if key == "d" {
-		m.previewOn = !m.previewOn
-		if !m.previewOn {
-			m.preview, m.selPreview = changePreview{}, changePreview{}
-			m.previewScroll, m.selScroll = 0, 0
-			m.feedCursor, m.feedSel = false, 0
-			return nil, true
-		}
-		return m.previewCmd(), true
+		m.previewAuto = false
+		return m.setPreview(!m.previewOn), true
 	}
 	if !m.previewOn {
 		return nil, false
@@ -753,6 +748,72 @@ func (m *changeWatchModel) handlePreviewKey(key string) (cmd tea.Cmd, ok bool) {
 		return nil, false
 	}
 	return m.previewCmd(), true
+}
+
+// setPreview opens or closes the pane. A closed pane holds no read and leaves
+// no row picked.
+func (m *changeWatchModel) setPreview(on bool) tea.Cmd {
+	m.previewOn = on
+	if !on {
+		m.preview, m.selPreview = changePreview{}, changePreview{}
+		m.previewScroll, m.selScroll = 0, 0
+		m.feedCursor, m.feedSel = false, 0
+		return nil
+	}
+	return m.previewCmd()
+}
+
+// autoPreview opens the pane on a terminal that holds it beside the feed, and
+// closes it on one that does not, while the pane follows the default
+// (previewAuto). Below the feed the pane takes rows from it, which is a trade
+// for the user to make with [d], not a default.
+func (m *changeWatchModel) autoPreview() tea.Cmd {
+	if !m.previewAuto || m.width <= 0 {
+		return nil
+	}
+	want := m.width >= changePreviewSideMinWidth && m.bodyBudget() >= changePreviewMinRows
+	if want == m.previewOn {
+		return nil
+	}
+	return m.setPreview(want)
+}
+
+// watchDiffConfig is status.watch_diff, and "" when the config does not load.
+func watchDiffConfig() string {
+	if cfg, err := config.Load(nil); err == nil && cfg != nil {
+		return cfg.Status.WatchDiff
+	}
+	return ""
+}
+
+// watchDiffDefault is how the pane starts for a value of status.watch_diff:
+// open ("always"), closed ("never"), or by the width of the terminal ("auto",
+// and no value). The words for on and off mean always and never: a YAML
+// `false` arrives here as "0", and `off` is what a user writes for a switch.
+// ok is false for a value that is none of these. The pane then starts as for
+// "auto", and the caller says so: a mistyped "never" must not open the pane
+// with no word of why.
+func watchDiffDefault(mode string) (on, auto, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto":
+		return false, true, true
+	case "always", "on", "true", "yes", "1":
+		return true, false, true
+	case "never", "off", "false", "no", "0":
+		return false, false, true
+	}
+	return false, true, false
+}
+
+// watchDiffStart is how the pane starts from the config, and an error to show
+// when status.watch_diff holds a value that is not one of its modes.
+func watchDiffStart() (on, auto bool, err error) {
+	mode := watchDiffConfig()
+	on, auto, ok := watchDiffDefault(mode)
+	if !ok {
+		err = fmt.Errorf("status.watch_diff: unknown value %q", strings.TrimSpace(mode))
+	}
+	return on, auto, err
 }
 
 // moveCursor moves the feed cursor by n rows: positive to older events. The

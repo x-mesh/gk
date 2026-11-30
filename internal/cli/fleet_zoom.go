@@ -42,11 +42,17 @@ func (m fleetModel) openZoom(path string) (tea.Model, tea.Cmd) {
 	zm.gen = m.zoomGen
 	zm.fsLive = m.ws.hasWatcher(path)
 	zm.captureDash = captureStatusFrameFor(path)
-	zm.previewOn = m.zoomDiff
+	zm.previewOn, zm.previewAuto = m.zoomDiff, m.zoomDiffAuto
+	zm.err = m.zoomDiffErr
 	zm.width, zm.height = m.width, zoomBodyHeight(m.height)
+	preview := zm.autoPreview()
+	m.zoomDiff = zm.previewOn
 	m.zoom = zm
 	m.zoomPath = path
 	m.cursorTo(path)
+	if preview != nil {
+		return m, tea.Batch(zm.refreshCmd(), preview)
+	}
 	return m, zm.refreshCmd()
 }
 
@@ -88,7 +94,7 @@ func (m fleetModel) handleZoomKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// The diff pane and its keys.
 		"d", "tab", "shift+tab", "ctrl+d", "ctrl+u":
 		_, cmd := m.zoom.Update(msg)
-		m.zoomDiff = m.zoom.previewOn
+		m.zoomDiff, m.zoomDiffAuto = m.zoom.previewOn, m.zoom.previewAuto
 		return m, cmd
 	}
 	return m, nil

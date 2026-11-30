@@ -505,6 +505,7 @@ func runChangeWatch(cmd *cobra.Command) error {
 	model.runner = runner
 	model.root = root
 	model.fs = fs
+	model.previewOn, model.previewAuto, model.err = watchDiffStart()
 	prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithContext(cmd.Context()))
 	_, err := prog.Run()
 	return err
@@ -629,7 +630,12 @@ type changeWatchModel struct {
 	// the feed. preview is the read of the now block, the file of the newest
 	// feed event, and selPreview the read of the block under the feed cursor.
 	// previewScroll and selScroll are the first diff row on show of each.
-	previewOn      bool
+	previewOn bool
+	// previewAuto is on while the pane follows the default of
+	// status.watch_diff "auto": open on a terminal wide enough to hold it
+	// beside the feed, closed on a narrower one. [d] is the user's own choice
+	// and ends it.
+	previewAuto    bool
 	preview        changePreview
 	previewScroll  int
 	selPreview     changePreview
@@ -883,7 +889,7 @@ func (m *changeWatchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		return m, nil
+		return m, m.autoPreview()
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case clockTickMsg:

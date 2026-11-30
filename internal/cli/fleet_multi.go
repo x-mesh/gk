@@ -346,7 +346,7 @@ func runFleetMultiTUI(ctx context.Context, cmd *cobra.Command, repos []repoIdent
 	defer m.ws.Close()
 	m.feed, m.prevSigs, _ = applyFeedDiff(m.prevSigs, initial, nil, m.now)
 	m.rebuildRows()
-	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffErr = watchDiffStart()
+	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffCompact, m.zoomDiffErr = watchDiffStart()
 	// The zoom's diff pane has backgrounds that differ on a light and on a dark
 	// terminal. lipgloss asks the terminal which it is the first time such a
 	// colour renders, and inside bubbletea that answer races the key reader

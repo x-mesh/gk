@@ -25,7 +25,7 @@ func TestLoadChangePreviewDoesNotFollowASymlink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link.txt")); err != nil {
 		t.Fatal(err)
 	}
-	p := loadChangePreview(context.Background(), &git.ExecRunner{Dir: dir}, dir, "link.txt", fileSig{xy: "??"}, "")
+	p := loadChangePreview(context.Background(), &git.ExecRunner{Dir: dir}, dir, "link.txt", fileSig{xy: "??"}, "", false)
 	if !strings.Contains(p.note, "symbolic link") || !strings.Contains(p.note, outside) {
 		t.Errorf("note = %q, want the link and its target", p.note)
 	}
@@ -45,7 +45,7 @@ func TestLoadChangePreviewDoesNotReadANamedPipe(t *testing.T) {
 	}
 	done := make(chan changePreview, 1)
 	go func() {
-		done <- loadChangePreview(context.Background(), &git.ExecRunner{Dir: dir}, dir, "pending.pipe", fileSig{xy: "??"}, "")
+		done <- loadChangePreview(context.Background(), &git.ExecRunner{Dir: dir}, dir, "pending.pipe", fileSig{xy: "??"}, "", false)
 	}()
 	select {
 	case p := <-done:

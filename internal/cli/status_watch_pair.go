@@ -19,8 +19,12 @@ const (
 	// pairMaxCells bounds the lines compared in one run (deleted × added).
 	pairMaxCells = 256
 	// pairMaxLineBytes bounds a line that is compared. A longer line is
-	// generated text, and the comparison is quadratic in its tokens.
-	pairMaxLineBytes = 200
+	// generated text, and the comparison is quadratic in its tokens. It is
+	// the limit of the word diff too (wordDiffMaxLineBytes in internal/diff):
+	// a paragraph of a README is one line of some hundred bytes, and the
+	// change in it is what the pane is for. pairWorkBudget bounds what many
+	// long lines cost together.
+	pairMaxLineBytes = 4 * 1024
 	// pairMinScore is how much of two lines must be common (lineSimilarity)
 	// for them to be one edit.
 	pairMinScore = 0.35

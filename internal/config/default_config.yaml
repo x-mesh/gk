@@ -79,6 +79,12 @@ status:
   #   never          → closed
   watch_diff: auto
 
+  # How that pane shows a line that was edited. [v] changes it in the pane.
+  #   compact (default) → the line once, as it is now, with the deleted
+  #                       words on a row over it
+  #   pair              → the old line over the new line
+  watch_diff_lines: compact
+
 ui:
   # Color mode: "auto", "always", "never". NO_COLOR env is always respected.
   color: auto

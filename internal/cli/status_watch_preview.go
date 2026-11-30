@@ -52,8 +52,14 @@ const (
 	changePreviewMaxBytes = 1 << 20
 	// changePreviewMaxCols bounds one row. A minified file is one line of
 	// megabytes, and the pane measures each row on show at every redraw.
-	changePreviewMaxCols  = 400
-	changePreviewTabWidth = 4
+	changePreviewMaxCols = 400
+	// changePreviewEditMaxCols bounds an edited line in the compact form,
+	// which is laid out whole: a change far in a long line is what the form
+	// is for, and the row is cut to the pane when it is drawn. Only lines of
+	// pairMaxLineBytes at most are edits of one another, so this is the
+	// length of the longest of them.
+	changePreviewEditMaxCols = pairMaxLineBytes
+	changePreviewTabWidth    = 4
 	// changePreviewBlockHead is the rows of a block over its diff: the file,
 	// and the summary of its change.
 	changePreviewBlockHead = 2
@@ -122,10 +128,16 @@ type changePreview struct {
 	// so a branch switch changes the diff of a file it leaves untouched.
 	sig  fileSig
 	head string
+	// compact says the edited lines were laid out in the compact form (see
+	// previewEdit). A read in the other form is stale when [v] changes it.
+	compact bool
 	// rows are the rendered diff rows, not yet cut or filled to the pane
-	// width, and kinds what each row is filled with.
+	// width, and kinds what each row is filled with. edits has the edit of a
+	// row of the compact form, which is drawn for the width of the pane: a
+	// line longer than the pane starts where it changed.
 	rows  []string
 	kinds []previewRowKind
+	edits []previewEditRow
 	// hunkRows is the first row of each hunk, hunkKeys the changed lines of
 	// each hunk, to find the hunk that a later read changed, and hunkFuncs the
 	// function each hunk is in.
@@ -180,8 +192,8 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 // loadChangePreview reads the uncommitted diff of path against HEAD, up to
 // changePreviewMaxBytes of it. An untracked file is not in `git diff`, so its
 // content is read and shown as added lines.
-func loadChangePreview(ctx context.Context, runner previewGit, root, path string, sig fileSig, head string) changePreview {
-	p := changePreview{path: path, sig: sig, head: head}
+func loadChangePreview(ctx context.Context, runner previewGit, root, path string, sig fileSig, head string, compact bool) changePreview {
+	p := changePreview{path: path, sig: sig, head: head, compact: compact}
 	if sig.xy == "??" {
 		f, note := untrackedPreviewFile(root, path)
 		if f == nil {
@@ -297,8 +309,7 @@ func (p *changePreview) render(f *diff.DiffFile, cut bool) {
 	p.added, p.removed = f.AddedLines, f.DeletedLines
 	dim := lipgloss.NewStyle().Faint(true)
 	note := func(text string) {
-		p.rows = append(p.rows, dim.Render(text))
-		p.kinds = append(p.kinds, previewRowPlain)
+		p.addRow(previewRowPlain, dim.Render(text), previewEditRow{})
 	}
 	budget := pairWorkBudget
 	left := 0
@@ -357,8 +368,7 @@ func (p *changePreview) renderHunk(h diff.Hunk, budget *int) (left int) {
 			left++
 			return
 		}
-		p.rows = append(p.rows, row)
-		p.kinds = append(p.kinds, kind)
+		p.addRow(kind, row, previewEditRow{})
 	}
 	contents := func(lines []diff.DiffLine) []string {
 		out := make([]string, len(lines))
@@ -388,14 +398,33 @@ func (p *changePreview) renderHunk(h diff.Hunk, budget *int) (left int) {
 			switch {
 			case s.del >= 0 && s.add >= 0:
 				p.changed++
-				// The two rows of an edit are shown together or not at all.
-				if len(p.rows)+2 > changePreviewMaxRows {
-					left += 2
-					continue
-				}
 				// The spans are of the text as the row shows it, so they are
 				// computed after previewText.
 				oldText, newText := previewText(dels[s.del].Content), previewText(adds[s.add].Content)
+				var edit *previewEdit
+				if p.compact {
+					// Past the columns a row keeps, too: the row is cut to
+					// the pane when it is drawn, from where the line changed.
+					edit, _ = newPreviewEdit(adds[s.add].NewNum,
+						previewTextCols(dels[s.del].Content, changePreviewEditMaxCols),
+						previewTextCols(adds[s.add].Content, changePreviewEditMaxCols))
+				}
+				// The rows of an edit are shown together or not at all: the
+				// old row alone reads as a line that was deleted. They are two
+				// lines of the diff whatever rows show them. After a line that
+				// the limit left out, no line is shown.
+				if rows := edit.rowCount(); left > 0 || len(p.rows)+rows > changePreviewMaxRows {
+					left += 2
+					continue
+				}
+				if edit != nil {
+					upper, lower := edit.render(0)
+					if upper != "" {
+						p.addRow(previewRowPlain, upper, previewEditRow{edit: edit, upper: true})
+					}
+					p.addRow(previewRowPlain, lower, previewEditRow{edit: edit})
+					continue
+				}
 				oldSpans, newSpans := changedWordSpans(oldText, newText)
 				add(previewRowDeleted, previewLine(previewRowDeleted, dels[s.del].OldNum, "┌", oldText, oldSpans))
 				add(previewRowAdded, previewLine(previewRowAdded, adds[s.add].NewNum, "└", newText, newSpans))
@@ -470,6 +499,43 @@ func previewLine(kind previewRowKind, num int, rail, text string, spans []diff.D
 	return row
 }
 
+// previewEditRow is the edit a row of the compact form shows: the row of the
+// deleted words (upper) or the row of the line. The zero value is a row that
+// is no such row.
+type previewEditRow struct {
+	edit  *previewEdit
+	upper bool
+}
+
+// addRow appends one row. The three slices of the rows grow together.
+func (p *changePreview) addRow(kind previewRowKind, row string, edit previewEditRow) {
+	p.rows = append(p.rows, row)
+	p.kinds = append(p.kinds, kind)
+	p.edits = append(p.edits, edit)
+}
+
+// rowCount is the rows an edited line takes: those of the compact form, and
+// two for the pair form, which a nil edit stands for.
+func (e *previewEdit) rowCount() int {
+	if e == nil || len(e.olds) > 0 {
+		return 2
+	}
+	return 1
+}
+
+// row is row i for a pane cell of cell columns, cut to it. A row of the
+// compact form is drawn for that width.
+func (p changePreview) row(i, cell int) string {
+	if i < len(p.edits) && p.edits[i].edit != nil {
+		upper, lower := p.edits[i].edit.render(cell)
+		if p.edits[i].upper {
+			return cutCell(upper, cell)
+		}
+		return cutCell(lower, cell)
+	}
+	return cutCell(p.rows[i], cell)
+}
+
 // kind is what row i is filled with. A read with no kinds, as a test builds
 // one, has plain rows.
 func (p changePreview) kind(i int) previewRowKind {
@@ -497,15 +563,20 @@ func (p changePreview) funcAt(row int) string {
 // spaces up to the next tab stop and the other control characters are
 // dropped: ESC, and the C1 range, where U+009B starts an escape sequence too.
 func previewText(s string) string {
+	return previewTextCols(s, changePreviewMaxCols)
+}
+
+// previewTextCols is previewText with a limit of maxCols columns.
+func previewTextCols(s string, maxCols int) string {
 	var b strings.Builder
 	col := 0
 	for _, r := range s {
-		if col >= changePreviewMaxCols {
+		if col >= maxCols {
 			break
 		}
 		switch {
 		case r == '\t':
-			n := min(changePreviewTabWidth-col%changePreviewTabWidth, changePreviewMaxCols-col)
+			n := min(changePreviewTabWidth-col%changePreviewTabWidth, maxCols-col)
 			b.WriteString(strings.Repeat(" ", n))
 			col += n
 		case unicode.IsControl(r):
@@ -513,7 +584,7 @@ func previewText(s string) string {
 			// A rune of two columns does not fit in the last column: the row
 			// ends before it.
 			w := runewidth.RuneWidth(r)
-			if col+w > changePreviewMaxCols {
+			if col+w > maxCols {
 				return b.String()
 			}
 			b.WriteRune(r)
@@ -677,14 +748,14 @@ func (m *changeWatchModel) previewCmd() tea.Cmd {
 			have = m.selPreview
 		}
 		sig := m.prev[target]
-		if have.path == target && have.sig == sig && have.head == m.head.sha {
+		if have.path == target && have.sig == sig && have.head == m.head.sha && have.compact == m.previewCompact {
 			continue
 		}
 		m.previewLoading = true
-		runner, root, head, gen := m.runner, m.root, m.head.sha, m.gen
+		runner, root, head, gen, compact := m.runner, m.root, m.head.sha, m.gen, m.previewCompact
 		ctx := m.cmd.Context()
 		return func() tea.Msg {
-			return changePreviewMsg{gen: gen, preview: loadChangePreview(ctx, runner, root, target, sig, head)}
+			return changePreviewMsg{gen: gen, preview: loadChangePreview(ctx, runner, root, target, sig, head, compact)}
 		}
 	}
 	return nil
@@ -745,6 +816,9 @@ func (m *changeWatchModel) handlePreviewKey(key string) (cmd tea.Cmd, ok bool) {
 		m.stepCursorFile(1)
 	case "shift+tab":
 		m.stepCursorFile(-1)
+	case "v":
+		// The rows on show stay until the read in the other form is back.
+		m.previewCompact = !m.previewCompact
 	case "ctrl+d":
 		m.scrollPreview(1)
 		return nil, true
@@ -785,14 +859,6 @@ func (m *changeWatchModel) autoPreview() tea.Cmd {
 	return m.setPreview(want)
 }
 
-// watchDiffConfig is status.watch_diff, and "" when the config does not load.
-func watchDiffConfig() string {
-	if cfg, err := config.Load(nil); err == nil && cfg != nil {
-		return cfg.Status.WatchDiff
-	}
-	return ""
-}
-
 // watchDiffDefault is how the pane starts for a value of status.watch_diff:
 // open ("always"), closed ("never"), or by the width of the terminal ("auto",
 // and no value). The words for on and off mean always and never: a YAML
@@ -812,15 +878,27 @@ func watchDiffDefault(mode string) (on, auto, ok bool) {
 	return false, true, false
 }
 
-// watchDiffStart is how the pane starts from the config, and an error to show
-// when status.watch_diff holds a value that is not one of its modes.
-func watchDiffStart() (on, auto bool, err error) {
-	mode := watchDiffConfig()
+// watchDiffStart is how the pane starts from the config: open or closed, by
+// the width of the terminal or not, and its edited lines compact or as pairs.
+// err names each of status.watch_diff and status.watch_diff_lines that holds
+// a value that is none of its own; the pane then starts as for no value.
+func watchDiffStart() (on, auto, compact bool, err error) {
+	mode, lines := "", ""
+	if cfg, lerr := config.Load(nil); lerr == nil && cfg != nil {
+		mode, lines = cfg.Status.WatchDiff, cfg.Status.WatchDiffLines
+	}
+	var bad []string
 	on, auto, ok := watchDiffDefault(mode)
 	if !ok {
-		err = fmt.Errorf("status.watch_diff: unknown value %q", strings.TrimSpace(mode))
+		bad = append(bad, fmt.Sprintf("watch_diff %q", strings.TrimSpace(mode)))
 	}
-	return on, auto, err
+	if compact, ok = watchDiffLinesDefault(lines); !ok {
+		bad = append(bad, fmt.Sprintf("watch_diff_lines %q", strings.TrimSpace(lines)))
+	}
+	if len(bad) > 0 {
+		err = fmt.Errorf("status: unknown %s", strings.Join(bad, ", "))
+	}
+	return on, auto, compact, err
 }
 
 // moveCursor moves the feed cursor by n rows: positive to older events. The
@@ -1300,7 +1378,7 @@ func (m *changeWatchModel) blockRows(p changePreview, loaded bool, scroll *int, 
 		end := min(*scroll+body, len(p.rows))
 		cell := w - changePreviewBlockIndent
 		for i := *scroll; i < end && cell > 0; i++ {
-			row := cutCell(p.rows[i], cell)
+			row := p.row(i, cell)
 			if bg, ok := previewRowFill(p.kind(i)); ok {
 				if pad := cell - lipgloss.Width(row); pad > 0 {
 					row += bg.Render(strings.Repeat(" ", pad))

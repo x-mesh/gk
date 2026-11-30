@@ -505,7 +505,7 @@ func runChangeWatch(cmd *cobra.Command) error {
 	model.runner = runner
 	model.root = root
 	model.fs = fs
-	model.previewOn, model.previewAuto, model.err = watchDiffStart()
+	model.previewOn, model.previewAuto, model.previewCompact, model.err = watchDiffStart()
 	prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithContext(cmd.Context()))
 	_, err := prog.Run()
 	return err
@@ -641,6 +641,9 @@ type changeWatchModel struct {
 	selPreview     changePreview
 	selScroll      int
 	previewLoading bool
+	// previewCompact shows an edited line once, with the deleted words on a
+	// row over it; off, as the old line over the new one. [v] changes it.
+	previewCompact bool
 	// feedCursor is on while a feed row is picked, and feedSel is that row,
 	// counted from the newest event as feedOffset is. Off, the pane follows
 	// the feed.
@@ -1116,7 +1119,7 @@ func (m *changeWatchModel) compactHeader() string {
 		bits = append(bits, pulse.Render("● just changed"))
 	}
 	if m.err != nil {
-		bits = append(bits, red.Render("⚠ "+truncateForHeader(m.err.Error(), 50)))
+		bits = append(bits, red.Render("⚠ "+truncateForHeader(m.err.Error(), 80)))
 	}
 	line1 := accent.Render("█") + "  " + strings.Join(bits, dim.Render(" · "))
 	if m.width > 0 {
@@ -1311,7 +1314,11 @@ func (m *changeWatchModel) keyBar() string {
 	keys := "   [s] status  [d] diff  [r] refresh  [p] pause  [c] clear  [↑↓] scroll"
 	if m.previewOn {
 		// The pane's keys come first: a narrow terminal cuts the end of the bar.
-		keys = "   [d] diff off  [↑↓] pick  [tab] file  [end] follow  [^d/^u] diff scroll  [s] status  [r] refresh  [p] pause  [c] clear"
+		lines := "[v] pairs"
+		if !m.previewCompact {
+			lines = "[v] compact"
+		}
+		keys = "   [d] diff off  [↑↓] pick  [tab] file  [end] follow  [^d/^u] diff scroll  " + lines + "  [s] status  [r] refresh  [p] pause  [c] clear"
 	}
 	// Embedded (fleet zoom): navigation keys live on the fleet breadcrumb
 	// above; the interval keys are dropped because fleet drives the cadence.

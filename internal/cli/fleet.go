@@ -1460,8 +1460,10 @@ type fleetModel struct {
 	// embedded model. They start from status.watch_diff.
 	zoomDiff     bool
 	zoomDiffAuto bool
-	// zoomDiffErr is shown in the header of the zoom: status.watch_diff holds
-	// a value that is not one of its modes.
+	// zoomDiffCompact is the form of the edited lines in that pane ([v]).
+	zoomDiffCompact bool
+	// zoomDiffErr is shown in the header of the zoom: a key of the config
+	// for the pane holds a value that is not one of its own.
 	zoomDiffErr error
 
 	// view controls: filter ('f' cycle: all→busy→stuck) and sort ('s' cycle:
@@ -1943,7 +1945,7 @@ func runFleetTUI(ctx context.Context, cmd *cobra.Command, runner *git.ExecRunner
 		notify: fleetNotifyConfig(),
 	}
 	defer m.ws.Close()
-	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffErr = watchDiffStart()
+	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffCompact, m.zoomDiffErr = watchDiffStart()
 	m.feed, m.prevSigs, _ = applyFeedDiff(m.prevSigs, initial, nil, m.now)
 	// The zoom's diff pane has backgrounds that differ on a light and on a dark
 	// terminal. lipgloss asks the terminal which it is the first time such a

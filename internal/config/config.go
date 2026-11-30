@@ -492,6 +492,11 @@ type StatusConfig struct {
 	// "always" opens it on any terminal, below the feed on a narrow one;
 	// "never" leaves it closed. [d] opens and closes it in every mode.
 	WatchDiff string `mapstructure:"watch_diff" yaml:"watch_diff"`
+	// WatchDiffLines is the form of an edited line in that pane at the start.
+	// "compact" (default) shows the line once, as it is now, with the deleted
+	// words on a row over it; "pair" shows the old line over the new line.
+	// [v] changes the form in the pane.
+	WatchDiffLines string `mapstructure:"watch_diff_lines" yaml:"watch_diff_lines"`
 }
 
 // UIConfig controls terminal UI behaviour.
@@ -899,12 +904,13 @@ func Defaults() Config {
 			// layers at a glance — uncommitted (local), staged, and unpushed —
 			// without the user knowing any flag. Both render nothing when there
 			// is nothing to show, so a clean synced repo stays quiet.
-			Vis:       []string{"gauge", "bar", "progress", "base", "tree", "staleness", "local", "since-push"},
-			AutoFetch: false,
-			XYStyle:   "labels",
-			Density:   "normal",
-			Layout:    "bar",
-			WatchDiff: "auto",
+			Vis:            []string{"gauge", "bar", "progress", "base", "tree", "staleness", "local", "since-push"},
+			AutoFetch:      false,
+			XYStyle:        "labels",
+			Density:        "normal",
+			Layout:         "bar",
+			WatchDiff:      "auto",
+			WatchDiffLines: "compact",
 		},
 		UI: UIConfig{
 			Color:  "auto",

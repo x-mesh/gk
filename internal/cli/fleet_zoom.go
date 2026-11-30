@@ -42,7 +42,7 @@ func (m fleetModel) openZoom(path string) (tea.Model, tea.Cmd) {
 	zm.gen = m.zoomGen
 	zm.fsLive = m.ws.hasWatcher(path)
 	zm.captureDash = captureStatusFrameFor(path)
-	zm.previewOn, zm.previewAuto = m.zoomDiff, m.zoomDiffAuto
+	zm.previewOn, zm.previewAuto, zm.previewCompact = m.zoomDiff, m.zoomDiffAuto, m.zoomDiffCompact
 	zm.err = m.zoomDiffErr
 	zm.width, zm.height = m.width, zoomBodyHeight(m.height)
 	preview := zm.autoPreview()
@@ -92,9 +92,9 @@ func (m fleetModel) handleZoomKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// and to move the feed cursor while the diff pane is open.
 		"up", "down", "k", "j", "shift+up", "shift+down", "pgup", "pgdown", "home", "end",
 		// The diff pane and its keys.
-		"d", "tab", "shift+tab", "ctrl+d", "ctrl+u":
+		"d", "tab", "shift+tab", "ctrl+d", "ctrl+u", "v":
 		_, cmd := m.zoom.Update(msg)
-		m.zoomDiff, m.zoomDiffAuto = m.zoom.previewOn, m.zoom.previewAuto
+		m.zoomDiff, m.zoomDiffAuto, m.zoomDiffCompact = m.zoom.previewOn, m.zoom.previewAuto, m.zoom.previewCompact
 		return m, cmd
 	}
 	return m, nil

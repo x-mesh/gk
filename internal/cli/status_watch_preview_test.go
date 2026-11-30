@@ -56,7 +56,7 @@ func TestLoadChangePreview(t *testing.T) {
 	}
 	ctx := context.Background()
 	load := func(repo *testutil.Repo, path, xy string) changePreview {
-		return loadChangePreview(ctx, &git.ExecRunner{Dir: repo.Dir}, repo.Dir, path, fileSig{xy: xy}, "abc")
+		return loadChangePreview(ctx, &git.ExecRunner{Dir: repo.Dir}, repo.Dir, path, fileSig{xy: xy}, "abc", false)
 	}
 
 	t.Run("a modified file shows its hunk, tabs laid out as spaces", func(t *testing.T) {
@@ -163,7 +163,7 @@ func TestLoadChangePreview(t *testing.T) {
 
 	t.Run("a failed git diff is a note", func(t *testing.T) {
 		dir := t.TempDir()
-		p := loadChangePreview(ctx, &git.ExecRunner{Dir: dir}, dir, "a.go", fileSig{xy: " M"}, "")
+		p := loadChangePreview(ctx, &git.ExecRunner{Dir: dir}, dir, "a.go", fileSig{xy: " M"}, "", false)
 		if !strings.Contains(p.note, "git diff failed") {
 			t.Errorf("note = %q", p.note)
 		}
@@ -759,7 +759,7 @@ func TestLoadChangePreviewKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	load := func(path, xy string) changePreview {
-		return loadChangePreview(context.Background(), &git.ExecRunner{Dir: repo.Dir}, repo.Dir, path, fileSig{xy: xy}, "")
+		return loadChangePreview(context.Background(), &git.ExecRunner{Dir: repo.Dir}, repo.Dir, path, fileSig{xy: xy}, "", false)
 	}
 
 	// A conflicted file shows both sides between its markers.
@@ -798,7 +798,7 @@ func TestLoadChangePreviewBounds(t *testing.T) {
 		line := strings.Repeat("x", 199) + "\n"
 		lines := 4 * changePreviewMaxBytes / len(line)
 		repo.WriteFile("big.txt", strings.Repeat(line, lines))
-		p := loadChangePreview(ctx, &git.ExecRunner{Dir: repo.Dir}, repo.Dir, "big.txt", fileSig{xy: " M", added: lines, removed: 1}, "")
+		p := loadChangePreview(ctx, &git.ExecRunner{Dir: repo.Dir}, repo.Dir, "big.txt", fileSig{xy: " M", added: lines, removed: 1}, "", false)
 		if p.note != "" || len(p.rows) != changePreviewMaxRows+1 {
 			t.Fatalf("note %q, %d rows", p.note, len(p.rows))
 		}
@@ -817,7 +817,7 @@ func TestLoadChangePreviewBounds(t *testing.T) {
 		repo.WriteFile("min.js", strings.Repeat("a", 3*changePreviewMaxBytes)+"\n")
 		repo.Commit("init")
 		repo.WriteFile("min.js", strings.Repeat("b", 3*changePreviewMaxBytes)+"\n")
-		p := loadChangePreview(ctx, &git.ExecRunner{Dir: repo.Dir}, repo.Dir, "min.js", fileSig{xy: " M"}, "")
+		p := loadChangePreview(ctx, &git.ExecRunner{Dir: repo.Dir}, repo.Dir, "min.js", fileSig{xy: " M"}, "", false)
 		if p.note != "" || len(p.rows) < 2 {
 			t.Fatalf("note %q, %d rows", p.note, len(p.rows))
 		}
@@ -876,7 +876,7 @@ func TestLoadChangePreviewShowsEachLineOnce(t *testing.T) {
 	repo.WriteFile("t.go", "package a\n\nfunc check(c *Claims) error {\n\tif c == nil {\n\t\treturn ErrEmpty\n\t}\n\tif c.Exp < time.Now().Unix() {\n\t\treturn ErrExpired\n\t}\n\tlog.Print(c.Name)\n\treturn nil\n}\n")
 	repo.Commit("init")
 	repo.WriteFile("t.go", "package a\n\nfunc check(c *Claims) error {\n\tif c == nil {\n\t\treturn ErrEmpty\n\t}\n\tnow := clock.Now()\n\tif c.ExpiresAt.Before(now) {\n\t\treturn fmt.Errorf(\"%w: %s ago\", ErrExpired, now.Sub(c.ExpiresAt))\n\t}\n\tif c.NotBefore.After(now) {\n\t\treturn ErrNotYetValid\n\t}\n\treturn nil\n}\n")
-	p := loadChangePreview(context.Background(), &git.ExecRunner{Dir: repo.Dir}, repo.Dir, "t.go", fileSig{xy: " M"}, "")
+	p := loadChangePreview(context.Background(), &git.ExecRunner{Dir: repo.Dir}, repo.Dir, "t.go", fileSig{xy: " M"}, "", false)
 	if p.note != "" || p.changed == 0 || len(p.kinds) != len(p.rows) {
 		t.Fatalf("preview = %+v", p)
 	}
@@ -1175,19 +1175,25 @@ func TestWatchDiffDefault(t *testing.T) {
 // that the header shows for a value that is not a mode.
 func TestWatchDiffStartReadsTheConfig(t *testing.T) {
 	cases := []struct {
-		yaml     string
-		on, auto bool
-		bad      bool
+		yaml              string
+		on, auto, compact bool
+		bad               []string // what the error names
 	}{
-		{"", false, true, false},
-		{"status:\n  watch_diff: auto\n", false, true, false},
-		{"status:\n  watch_diff: always\n", true, false, false},
-		{"status:\n  watch_diff: never\n", false, false, false},
-		{"status:\n  watch_diff: off\n", false, false, false},
-		{"status:\n  watch_diff: false\n", false, false, false},
-		{"status:\n  watch_diff: on\n", true, false, false},
-		{"status:\n  watch_diff: true\n", true, false, false},
-		{"status:\n  watch_diff: nevr\n", false, true, true},
+		{"", false, true, true, nil},
+		{"status:\n  watch_diff: auto\n", false, true, true, nil},
+		{"status:\n  watch_diff: always\n", true, false, true, nil},
+		{"status:\n  watch_diff: never\n", false, false, true, nil},
+		{"status:\n  watch_diff: off\n", false, false, true, nil},
+		{"status:\n  watch_diff: false\n", false, false, true, nil},
+		{"status:\n  watch_diff: on\n", true, false, true, nil},
+		{"status:\n  watch_diff: true\n", true, false, true, nil},
+		{"status:\n  watch_diff: nevr\n", false, true, true, []string{`watch_diff "nevr"`}},
+		{"status:\n  watch_diff_lines: compact\n", false, true, true, nil},
+		{"status:\n  watch_diff_lines: pair\n", false, true, false, nil},
+		{"status:\n  watch_diff_lines: Pair\n  watch_diff: always\n", true, false, false, nil},
+		{"status:\n  watch_diff_lines: full\n", false, true, true, []string{`watch_diff_lines "full"`}},
+		// Two keys with a value that is none of their own: the error names both.
+		{"status:\n  watch_diff: nevr\n  watch_diff_lines: full\n", false, true, true, []string{`watch_diff "nevr"`, `watch_diff_lines "full"`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.yaml, func(t *testing.T) {
@@ -1206,12 +1212,23 @@ func TestWatchDiffStartReadsTheConfig(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			on, auto, err := watchDiffStart()
-			if on != tc.on || auto != tc.auto || (err != nil) != tc.bad {
-				t.Fatalf("start = on %v, auto %v, err %v; want on %v, auto %v, error %v", on, auto, err, tc.on, tc.auto, tc.bad)
+			on, auto, compact, err := watchDiffStart()
+			if on != tc.on || auto != tc.auto || compact != tc.compact || (err != nil) != (len(tc.bad) > 0) {
+				t.Fatalf("start = on %v, auto %v, compact %v, err %v; want on %v, auto %v, compact %v, error for %v", on, auto, compact, err, tc.on, tc.auto, tc.compact, tc.bad)
 			}
-			if tc.bad && !strings.Contains(err.Error(), `"nevr"`) {
-				t.Errorf("the error does not name the value: %v", err)
+			for _, want := range tc.bad {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not name %s: %v", want, err)
+				}
+			}
+			if len(tc.bad) == 2 {
+				// Both names are in the header of a terminal wide enough to
+				// show the header.
+				m := previewModel(t, dir, 160, 40)
+				m.err = err
+				if h := m.compactHeader(); !strings.Contains(h, tc.bad[0]) || !strings.Contains(h, tc.bad[1]) {
+					t.Errorf("the header does not name both keys: %q", h)
+				}
 			}
 		})
 	}

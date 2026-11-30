@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gk status -v` tells how many local commits the upstream already holds by content when the branch has diverged from it, the state a squash-merged PR leaves: `↑25 all in origin/develop by content → gk reset` when the local side can be dropped, or `↑25: oldest 22 in origin/develop by content, 3 not → gk log --ahead` when a rebase would replay 22 of them. The line is in the DIVERGENCE section. gk checks the commits from the newest back, because the commits of one squash can each fail the check alone when they change the same lines. The check is the one that `gk branch clean` uses for a squash-merged branch, so it also finds a squash after which the upstream changed the same lines again, as a release commit does to a changelog. It costs one `git merge-tree` when the upstream holds everything, and one more for each commit made after those, up to 32, so a plain `gk status` does not run it, also with `status.density: rich`. ([docs/commands.md](docs/commands.md#divergence-section-rich-mode))
+
 ## [0.169.0] - 2026-12-01
 
 ### Changed

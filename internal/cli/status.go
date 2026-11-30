@@ -2053,6 +2053,14 @@ func flushRichStatus(cmd *cobra.Command, w io.Writer, body string, g groupedEntr
 		if st.Upstream != "" && (st.Ahead > 0 || st.Behind > 0) {
 			divSummary = fmt.Sprintf("↑%d · ↓%d %s", st.Ahead, st.Behind, displayRemoteSide(st.Upstream))
 		}
+		// Gated on the flag, not on rich density: status.density=rich makes
+		// every plain gk status take this path, and they must not pay for
+		// the merge-tree checks.
+		if statusVerbose >= 1 {
+			if line := renderDivergenceMerged(ctx, runner, st.Upstream, st.Ahead, st.Behind); line != "" {
+				diag = append(diag, line)
+			}
+		}
 		fmt.Fprint(w, renderSection("divergence", divSummary, diag, layout))
 	}
 	if heat, total, ok := renderActivityHeatmap(ctx, runner); ok {

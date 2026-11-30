@@ -169,6 +169,94 @@ func EffectivelyMergedSet(ctx context.Context, r git.Runner, base string, branch
 	return out
 }
 
+// MergedPrefixMaxChecks bounds the commits one MergedPrefix call checks. The
+// commits are checked one at a time from the newest, so a branch that base
+// holds nothing of costs one merge-tree for each commit up to this many.
+const MergedPrefixMaxChecks = 32
+
+// MergedPrefix returns how many of commits (oldest first) base already holds
+// by content, counted from the oldest: the state a squash merge of the first
+// commits leaves. Base holds commits[:k+1] when it holds commits[k] by the
+// verdict of EffectivelyMerged, the one a branch is deleted on, and the
+// newest such commit gives the count.
+//
+// The commits are checked from the newest back, not by a search that halves
+// the list. An older commit can fail the check on its own though base holds
+// it: when three commits of one squash set a line to 1, 2 and 3, base has 3,
+// and a merge of the first commit alone conflicts with it. Only the newest
+// commit of what was squashed is sure to pass, so a search that reads a
+// failure as "base holds nothing up to here" undercounts.
+//
+// A merge that conflicts leaves the question open: base may have changed the
+// same lines again after the squash, as a release commit does to a changelog.
+// Those commits are compared by patch-id. The newest of them is compared at
+// once, which answers the common case of a branch squashed whole; the others
+// share one pass after the walk.
+//
+// When base holds every commit, the first check answers. checked is false
+// when MergedPrefixMaxChecks commits held nothing and older commits were left
+// unchecked: the count is not known then, and held is 0. An error of a check
+// is returned, not counted as "not held": a count that is too low would send
+// a rebase to replay what base has.
+func MergedPrefix(ctx context.Context, r git.Runner, base string, commits []string) (held int, checked bool, err error) {
+	if len(commits) == 0 {
+		return 0, true, nil
+	}
+	out, _, err := r.Run(ctx, "rev-parse", base+"^{tree}")
+	if err != nil {
+		return 0, false, fmt.Errorf("resolve %s^{tree}: %w", base, err)
+	}
+	baseTree := strings.TrimSpace(string(out))
+
+	clean := -1          // the newest commit whose merge into base changes nothing
+	var conflicted []int // the commits newer than that whose merge conflicts, newest first
+	i := len(commits) - 1
+	for runs := 0; i >= 0 && runs < MergedPrefixMaxChecks; i, runs = i-1, runs+1 {
+		ok, conflict, err := mergeTreeVerdict(ctx, r, baseTree, base, commits[i])
+		if err != nil {
+			return 0, false, err
+		}
+		if ok {
+			clean = i
+			break
+		}
+		if !conflict {
+			continue
+		}
+		if len(conflicted) == 0 {
+			ok, err := patchIDMerged(ctx, r, base, commits[i])
+			if err != nil {
+				return 0, false, err
+			}
+			if ok {
+				return i + 1, true, nil
+			}
+		}
+		conflicted = append(conflicted, i)
+	}
+	if len(conflicted) > 1 {
+		// The first was compared in the walk.
+		rest := make([]string, 0, len(conflicted)-1)
+		for _, idx := range conflicted[1:] {
+			rest = append(rest, commits[idx])
+		}
+		merged, errs := patchIDMergedSet(ctx, r, base, rest)
+		for _, idx := range conflicted[1:] {
+			if err := errs[commits[idx]]; err != nil {
+				return 0, false, err
+			}
+			if merged[commits[idx]] {
+				return idx + 1, true, nil
+			}
+		}
+	}
+	if clean >= 0 {
+		return clean + 1, true, nil
+	}
+	// i is -1 when the walk reached the oldest commit.
+	return 0, i < 0, nil
+}
+
 func effectivelyMergedTree(ctx context.Context, r git.Runner, baseTree, base, branch string) (bool, error) {
 	ok, _, err := mergeTreeVerdict(ctx, r, baseTree, base, branch)
 	return ok, err

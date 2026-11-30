@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/x-mesh/gk/internal/branchclean"
 	"github.com/x-mesh/gk/internal/git"
 )
 
@@ -72,6 +73,44 @@ func renderDivergenceDiagram(ctx context.Context, runner *git.ExecRunner, upstre
 		"  \\",
 		fmt.Sprintf("   %s   ↓%d %s", row(behind), behind, displayRemoteSide(upstream)),
 	}
+}
+
+// renderDivergenceMerged tells how many of the local-only commits upstream
+// already holds by content, the question a squash-merged PR leaves open when
+// HEAD and upstream have diverged: all of them means the local side can be
+// reset, some of them means a rebase will replay changes upstream has. It
+// runs one merge-tree when upstream holds everything, and one more for each
+// commit made after what upstream holds, up to
+// branchclean.MergedPrefixMaxChecks, plus a patch-id comparison for the
+// commits whose merge conflicts, so status calls it only for -v. Any git
+// failure drops the line.
+func renderDivergenceMerged(ctx context.Context, runner *git.ExecRunner, upstream string, ahead, behind int) string {
+	if upstream == "" || ahead == 0 || behind == 0 {
+		return ""
+	}
+	out, _, err := runner.Run(ctx, "rev-list", "--reverse", upstream+"..HEAD")
+	if err != nil {
+		return ""
+	}
+	commits := strings.Fields(string(out))
+	if len(commits) == 0 {
+		return ""
+	}
+	held, checked, err := branchclean.MergedPrefix(ctx, runner, upstream, commits)
+	if err != nil {
+		return ""
+	}
+	n := len(commits)
+	switch {
+	case !checked:
+		// The older commits were not checked: "none" would be a guess.
+		return fmt.Sprintf("   ↑%d: newest %d not in %s by content, older not checked", n, branchclean.MergedPrefixMaxChecks, upstream)
+	case held == n:
+		return fmt.Sprintf("   ↑%d all in %s by content  → gk reset", n, upstream)
+	case held == 0:
+		return fmt.Sprintf("   ↑%d none in %s by content", n, upstream)
+	}
+	return fmt.Sprintf("   ↑%d: oldest %d in %s by content, %d not  → gk log --ahead", n, held, upstream, n-held)
 }
 
 // displayRemoteSide returns the trailing remote-side label for the

@@ -323,3 +323,136 @@ func TestDetectSquashMerged_GitCherryFailure(t *testing.T) {
 		t.Fatalf("unexpected ambiguous: %v", ambig)
 	}
 }
+
+// mergedPrefixRunner answers merge-tree for commits c0..c(n-1): base holds
+// the commits whose index is in held, by the check of one commit on its own.
+func mergedPrefixRunner(n int, held func(i int) bool) (*git.FakeRunner, []string) {
+	baseTree := strings.Repeat("a", 40)
+	runner := &git.FakeRunner{
+		Responses:   map[string]git.FakeResponse{"rev-parse main^{tree}": {Stdout: baseTree + "\n"}},
+		DefaultResp: git.FakeResponse{Stdout: strings.Repeat("b", 40) + "\n"},
+	}
+	commits := make([]string, n)
+	for i := range commits {
+		commits[i] = fmt.Sprintf("c%d", i)
+		if held(i) {
+			runner.Responses["merge-tree --write-tree main "+commits[i]] = git.FakeResponse{Stdout: baseTree + "\n"}
+		}
+	}
+	return runner, commits
+}
+
+func mergeTreeRuns(runner *git.FakeRunner) int {
+	n := 0
+	for _, call := range runner.Calls {
+		if call.Args[0] == "merge-tree" {
+			n++
+		}
+	}
+	return n
+}
+
+// MergedPrefix must find every prefix length, run one merge-tree when base
+// holds all commits, and one more for each commit after what base holds.
+func TestMergedPrefix(t *testing.T) {
+	for n := 1; n <= 8; n++ {
+		for k := 0; k <= n; k++ {
+			runner, commits := mergedPrefixRunner(n, func(i int) bool { return i < k })
+			got, checked, err := MergedPrefix(context.Background(), runner, "main", commits)
+			if err != nil || !checked {
+				t.Fatalf("n=%d k=%d: checked %v, %v", n, k, checked, err)
+			}
+			if got != k {
+				t.Fatalf("n=%d k=%d: got %d", n, k, got)
+			}
+			// The newest commit, then back to the newest that base holds.
+			want := n - k + 1
+			if k == 0 {
+				want = n
+			}
+			if runs := mergeTreeRuns(runner); runs != want {
+				t.Errorf("n=%d k=%d: %d merge-tree calls, want %d", n, k, runs, want)
+			}
+		}
+	}
+}
+
+// Only the newest commit of a squash is sure to pass the check on its own:
+// the commits before it can conflict with what the squash left. The count is
+// up to the newest commit that passes, whatever the older ones do.
+func TestMergedPrefix_OlderCommitsFailOnTheirOwn(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		pass []int // the commits that pass the check on their own
+		want int
+	}{
+		{7, []int{2}, 3},    // c0 and c1 conflict with the squash of c0..c2
+		{7, []int{0, 2}, 3}, // c1 alone conflicts
+		{7, []int{1, 4}, 5}, // two squashes: c0..c1, then c2..c4
+		{5, []int{4}, 5},    // all squashed as one state
+		{6, []int{0}, 1},    // the first commit only
+	} {
+		pass := map[int]bool{}
+		for _, i := range tc.pass {
+			pass[i] = true
+		}
+		runner, commits := mergedPrefixRunner(tc.n, func(i int) bool { return pass[i] })
+		got, checked, err := MergedPrefix(context.Background(), runner, "main", commits)
+		if err != nil || !checked || got != tc.want {
+			t.Errorf("n=%d pass=%v: got %d, checked %v, %v; want %d", tc.n, tc.pass, got, checked, err, tc.want)
+		}
+	}
+}
+
+// The runs of one call are bounded. A commit that base holds within the bound
+// is found; with none there and older commits left, the count is not known.
+func TestMergedPrefix_Bound(t *testing.T) {
+	ctx := context.Background()
+	n := MergedPrefixMaxChecks + 20
+
+	runner, commits := mergedPrefixRunner(n, func(i int) bool { return false })
+	got, checked, err := MergedPrefix(ctx, runner, "main", commits)
+	if err != nil || checked || got != 0 {
+		t.Errorf("nothing held in %d commits: got %d, checked %v, %v; want 0 and not checked", n, got, checked, err)
+	}
+	if runs := mergeTreeRuns(runner); runs != MergedPrefixMaxChecks {
+		t.Errorf("%d merge-tree calls, want the bound of %d", runs, MergedPrefixMaxChecks)
+	}
+
+	// The newest commit that base holds is the last one within the bound.
+	edge := n - MergedPrefixMaxChecks
+	runner, commits = mergedPrefixRunner(n, func(i int) bool { return i <= edge })
+	if got, checked, err = MergedPrefix(ctx, runner, "main", commits); err != nil || !checked || got != edge+1 {
+		t.Errorf("held up to c%d: got %d, checked %v, %v; want %d", edge, got, checked, err, edge+1)
+	}
+	// One commit older, and it is past the bound.
+	runner, commits = mergedPrefixRunner(n, func(i int) bool { return i < edge })
+	if got, checked, err = MergedPrefix(ctx, runner, "main", commits); err != nil || checked || got != 0 {
+		t.Errorf("held up to c%d: got %d, checked %v, %v; want 0 and not checked", edge-1, got, checked, err)
+	}
+
+	// With as many commits as the bound and none held, every commit was
+	// checked: the answer is none, and it is known.
+	runner, commits = mergedPrefixRunner(MergedPrefixMaxChecks, func(i int) bool { return false })
+	if got, checked, err = MergedPrefix(ctx, runner, "main", commits); err != nil || !checked || got != 0 {
+		t.Errorf("%d commits, none held: got %d, checked %v, %v; want 0 and checked", MergedPrefixMaxChecks, got, checked, err)
+	}
+}
+
+func TestMergedPrefix_Errors(t *testing.T) {
+	ctx := context.Background()
+	if n, checked, err := MergedPrefix(ctx, &git.FakeRunner{}, "main", nil); err != nil || n != 0 || !checked {
+		t.Fatalf("no commits: got %d, checked %v, %v", n, checked, err)
+	}
+	badBase := &git.FakeRunner{Responses: map[string]git.FakeResponse{"rev-parse main^{tree}": {Err: fmt.Errorf("bad object")}}}
+	if _, _, err := MergedPrefix(ctx, badBase, "main", []string{"c0"}); err == nil {
+		t.Fatal("want an error when base^{tree} does not resolve")
+	}
+	badTip := &git.FakeRunner{Responses: map[string]git.FakeResponse{
+		"rev-parse main^{tree}":           {Stdout: strings.Repeat("a", 40) + "\n"},
+		"merge-tree --write-tree main c1": {Err: fmt.Errorf("boom")},
+	}}
+	if _, _, err := MergedPrefix(ctx, badTip, "main", []string{"c0", "c1"}); err == nil {
+		t.Fatal("want an error when merge-tree fails")
+	}
+}

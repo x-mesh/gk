@@ -1606,6 +1606,29 @@ Rich-mode `gk status` (`-v`) renders a dedicated **BRANCH** section that always 
 
 The `<repo> ·` prefix names the project derived from `--git-common-dir`, so captures and logs shared elsewhere carry their project context. The `← <parent>` segment names the fork parent, resolved through `branchparent` so per-branch metadata wins over `origin/HEAD`; it is suppressed on the trunk itself and when the resolver can't pin a parent down. The `@ <wt-name>` annotation and the `wt: <path>` line are suppressed when the current worktree is the primary one; the annotation is additionally suppressed when the worktree directory name matches the current branch (the common case under `~/.gk/worktree/<repo>/<branch>`) so the same token doesn't appear twice. The `wt:` path condenses `$HOME` to `~`. Detached HEADs render as `⚠ detached at <sha>`.
 
+### DIVERGENCE section (rich mode)
+
+Rich mode draws the **DIVERGENCE** section when the branch is ahead of or behind its upstream. If you pass `-v` and the branch is both ahead and behind, the section adds one line. That line tells how many local commits the upstream already holds by content:
+
+```
+█  DIVERGENCE   ↑25 · ↓31 origin
+      o─o─o─o─o─o…   ↑25 you
+     /
+   ──●  merge-base f9413da2
+     \
+      o─o─o─o─o─o…   ↓31 origin
+   ↑25: oldest 22 in origin/develop by content, 3 not  → gk log --ahead
+```
+
+A squash merge on the remote leaves this state: the upstream holds the changes, but no local commit is reachable from it. gk checks the local commits from the newest to the oldest. If a merge of a commit into the upstream changes nothing, the upstream holds that commit and all the commits before it. If the merge conflicts, gk compares the change up to that commit with the commits of the upstream by patch-id, because the upstream can change the same lines again after a squash. A release commit that edits the changelog does this. This is the check that `gk branch clean` uses for a squash-merged branch. The count is the number of commits up to the newest commit that passes. The count can be lower than the commits that the upstream holds: if the upstream took the commits in more than one squash and then changed the same lines again, no commit of the upstream has the same change. The count is never higher.
+
+- `↑N all in <upstream> by content  → gk reset`: the upstream holds every local change. `gk reset` moves the branch to the upstream.
+- `↑N: oldest K in <upstream> by content, M not  → gk log --ahead`: a rebase replays K commits that the upstream already holds.
+- `↑N none in <upstream> by content`: the upstream holds none of the local commits.
+- `↑N: newest 32 not in <upstream> by content, older not checked`: gk stopped after 32 checks. The upstream can hold some of the older commits.
+
+The check runs one `git merge-tree` when the upstream holds every commit. In other cases it runs one more for each commit that is newer than the commits the upstream holds, and it stops after 32 commits. For the commits whose merge conflicts, it also reads the commits of the upstream that change the same paths. `gk status` without `-v` does not run it, also when `status.density` is `rich`.
+
 ### Upstream fetch (opt-in)
 
 By default `gk status` reads only local state — no network call. Pass `-f`/`--fetch` to refresh the current branch's upstream ref (the one recorded in `branch.<name>.remote` / `branch.<name>.merge`) before reading porcelain output, so the ↑N ↓N counts reflect the live remote rather than the last-cached view. The fetch is intentionally scoped and safe:

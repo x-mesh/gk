@@ -2,6 +2,7 @@ package branchclean
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -375,5 +376,118 @@ func TestMergedPrefix_NewerCommitHeldByPatchID(t *testing.T) {
 	}
 	if got, checked, err := MergedPrefix(ctx, runner, "main", commits); err != nil || !checked || got != 2 {
 		t.Fatalf("MergedPrefix = %d, checked %v, %v; want 2", got, checked, err)
+	}
+}
+
+// olderSquashFixture: c1 and c2 were squashed into main, c3 was not, and a
+// release changed the changelog after the squash, so every local commit
+// conflicts with main and only patch-id can tell what main holds.
+func olderSquashFixture(t *testing.T) (*testutil.Repo, []string) {
+	t.Helper()
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("CHANGELOG.md", "# Changes\n\n- one\n")
+	repo.Commit("base")
+	repo.CreateBranch("feat")
+	repo.WriteFile("CHANGELOG.md", "# Changes\n\n- one\n- two\n")
+	repo.Commit("c1")
+	repo.WriteFile("CHANGELOG.md", "# Changes\n\n- one\n- two\n- three\n")
+	repo.Commit("c2")
+	repo.WriteFile("CHANGELOG.md", "# Changes\n\n- one\n- two\n- three\n- four\n")
+	repo.Commit("c3") // not in the squash
+	repo.Checkout("main")
+	repo.RunGit("merge", "--squash", "feat~1")
+	repo.RunGit("commit", "-m", "feat: squashed c1 and c2")
+	repo.WriteFile("CHANGELOG.md", "# Changes\n\n## 1.0\n\n- one\n- two\n- three, released\n")
+	repo.Commit("release")
+	commits := strings.Fields(repo.RunGit("rev-list", "--reverse", "main..feat"))
+	if len(commits) != 3 {
+		t.Fatalf("main..feat = %v, want 3 commits", commits)
+	}
+	return repo, commits
+}
+
+// The newest commit conflicts and its change is not in main; an older one
+// conflicts and is. The count comes from the pass over the older commits.
+func TestMergedPrefix_OlderCommitHeldByPatchID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	ctx := context.Background()
+	repo, commits := olderSquashFixture(t)
+	runner := &git.ExecRunner{Dir: repo.Dir}
+	baseTree := strings.TrimSpace(repo.RunGit("rev-parse", "main^{tree}"))
+	for i, c := range commits {
+		if ok, conflict, _ := mergeTreeVerdict(ctx, runner, baseTree, "main", c); ok || !conflict {
+			t.Fatalf("premise broken: the merge of c%d is ok=%v conflict=%v, want a conflict", i+1, ok, conflict)
+		}
+	}
+	if ok, _ := patchIDMerged(ctx, runner, "main", commits[2]); ok {
+		t.Fatal("premise broken: the change up to c3 matches main by patch-id")
+	}
+	if got, checked, err := MergedPrefix(ctx, runner, "main", commits); err != nil || !checked || got != 2 {
+		t.Fatalf("MergedPrefix = %d, checked %v, %v; want 2", got, checked, err)
+	}
+}
+
+// failingRunner fails the git calls whose arguments are in fail.
+type failingRunner struct {
+	*git.ExecRunner
+	fail map[string]bool
+}
+
+func (r failingRunner) Run(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	if r.fail[strings.Join(args, " ")] {
+		return nil, nil, fmt.Errorf("boom")
+	}
+	return r.ExecRunner.Run(ctx, args...)
+}
+
+// A check of the older commits that fails is an error, not "not held".
+func TestMergedPrefix_OlderPatchIDCheckFails(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	repo, commits := olderSquashFixture(t)
+	runner := failingRunner{&git.ExecRunner{Dir: repo.Dir}, map[string]bool{"merge-base main " + commits[1]: true}}
+	if got, checked, err := MergedPrefix(context.Background(), runner, "main", commits); err == nil {
+		t.Fatalf("MergedPrefix = %d, checked %v; want the error of the check", got, checked)
+	}
+}
+
+// The patch-id of a commit is of the whole change up to it, not of the commit
+// alone. main took the change of c2 without c1, which adds a file, and then
+// changed the line again: the merge of c2 conflicts and c2 alone is in main,
+// but c1 is not, so main holds no commit.
+func TestMergedPrefix_NewestPatchAloneIsNotHeld(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	ctx := context.Background()
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")
+	repo.Commit("base")
+	repo.CreateBranch("feat")
+	repo.WriteFile("a.txt", "1 local\n2\n3\n4\n5\n6\n7\n8\n")
+	repo.WriteFile("b.txt", "b\n")
+	repo.Commit("c1")
+	repo.WriteFile("a.txt", "1 local\n2\n3\n4\n5\n6\n7\n8 again\n")
+	repo.Commit("c2")
+	repo.Checkout("main")
+	repo.WriteFile("a.txt", "1\n2\n3\n4\n5\n6\n7\n8 again\n")
+	repo.Commit("the change of c2 alone")
+	repo.WriteFile("a.txt", "1\n2\n3\n4\n5\n6\n7\n8 once more\n")
+	repo.Commit("changed again")
+
+	runner := &git.ExecRunner{Dir: repo.Dir}
+	commits := strings.Fields(repo.RunGit("rev-list", "--reverse", "main..feat"))
+	if len(commits) != 2 {
+		t.Fatalf("main..feat = %v, want 2 commits", commits)
+	}
+	baseTree := strings.TrimSpace(repo.RunGit("rev-parse", "main^{tree}"))
+	if ok, conflict, _ := mergeTreeVerdict(ctx, runner, baseTree, "main", commits[1]); ok || !conflict {
+		t.Fatalf("premise broken: the merge of c2 is ok=%v conflict=%v, want a conflict", ok, conflict)
+	}
+	if got, checked, err := MergedPrefix(ctx, runner, "main", commits); err != nil || !checked || got != 0 {
+		t.Fatalf("MergedPrefix = %d, checked %v, %v; want 0", got, checked, err)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/x-mesh/gk/internal/diff"
 )
 
 func TestPairChangedLines(t *testing.T) {
@@ -78,6 +80,12 @@ func TestPairChangedLines(t *testing.T) {
 			adds: []string{"", "\ty := compute(input)"},
 			want: []linePair{{0, -1}, {1, -1}, {-1, 0}, {-1, 1}},
 		},
+		{
+			name: "a word in common outweighs punctuation in common",
+			dels: []string{"x +"},
+			adds: []string{"+ x"},
+			want: []linePair{{0, 0}},
+		},
 		{name: "deleted only", dels: []string{"a", "b"}, want: []linePair{{0, -1}, {1, -1}}},
 		{name: "added only", adds: []string{"a"}, want: []linePair{{-1, 0}}},
 	}
@@ -88,6 +96,27 @@ func TestPairChangedLines(t *testing.T) {
 				t.Errorf("pairs = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestRenderKeepsAnEditWholeAtTheRowLimit: an edited line that starts at the
+// last free row is left out whole, and so is every line after it.
+func TestRenderKeepsAnEditWholeAtTheRowLimit(t *testing.T) {
+	p := &changePreview{rows: make([]string, changePreviewMaxRows-1), kinds: make([]previewRowKind, changePreviewMaxRows-1)}
+	f := &diff.DiffFile{Hunks: []diff.Hunk{
+		{Lines: []diff.DiffLine{
+			{Kind: diff.LineDeleted, Content: "\treturn 1", OldNum: 1},
+			{Kind: diff.LineAdded, Content: "\treturn 10", NewNum: 1},
+		}},
+		{Lines: []diff.DiffLine{{Kind: diff.LineContext, Content: "}", OldNum: 9, NewNum: 9}}},
+	}}
+	p.render(f, false)
+	shown := strings.Join(p.rows[changePreviewMaxRows-1:], "\n")
+	if strings.Contains(shown, "return") || strings.Contains(shown, "⋯") {
+		t.Errorf("rows past the limit show part of the diff:\n%s", shown)
+	}
+	if len(p.rows) != changePreviewMaxRows || !strings.Contains(p.rows[len(p.rows)-1], "3 more lines not shown") {
+		t.Errorf("%d rows, last %q", len(p.rows), p.rows[len(p.rows)-1])
 	}
 }
 

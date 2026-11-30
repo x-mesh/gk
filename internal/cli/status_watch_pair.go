@@ -202,23 +202,27 @@ func lineSimilarity(a, b string, ta, tb []pairToken) float64 {
 	wa, wordsA := weigh(ta)
 	wb, wordsB := weigh(tb)
 	// Longest common subsequence by weight, one row at a time. The word rows
-	// hold the part of that weight that is words.
+	// hold the part of that weight that is words. Of two sequences of one
+	// weight, the one with more words is kept: "x +" and "+ x" have x in
+	// common, not +.
 	prev, cur := make([]int, len(tb)+1), make([]int, len(tb)+1)
 	prevWord, curWord := make([]int, len(tb)+1), make([]int, len(tb)+1)
 	for i := len(ta) - 1; i >= 0; i-- {
 		for j := len(tb) - 1; j >= 0; j-- {
-			switch {
-			case ta[i].text == tb[j].text:
-				cur[j] = prev[j+1] + ta[i].weight
-				curWord[j] = prevWord[j+1]
-				if ta[i].word {
-					curWord[j] += ta[i].weight
-				}
-			case prev[j] >= cur[j+1]:
-				cur[j], curWord[j] = prev[j], prevWord[j]
-			default:
-				cur[j], curWord[j] = cur[j+1], curWord[j+1]
+			w, word := prev[j], prevWord[j]
+			if cur[j+1] > w || cur[j+1] == w && curWord[j+1] > word {
+				w, word = cur[j+1], curWord[j+1]
 			}
+			if ta[i].text == tb[j].text {
+				mw, mword := prev[j+1]+ta[i].weight, prevWord[j+1]
+				if ta[i].word {
+					mword += ta[i].weight
+				}
+				if mw > w || mw == w && mword > word {
+					w, word = mw, mword
+				}
+			}
+			cur[j], curWord[j] = w, word
 		}
 		prev, cur = cur, prev
 		prevWord, curWord = curWord, prevWord

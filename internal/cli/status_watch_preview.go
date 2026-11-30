@@ -303,7 +303,9 @@ func (p *changePreview) render(f *diff.DiffFile, cut bool) {
 	budget := pairWorkBudget
 	left := 0
 	for i, h := range f.Hunks {
-		if len(p.rows) >= changePreviewMaxRows {
+		// A hunk after one that the limit cut is left out too, so no line is
+		// shown below a line that is not.
+		if left > 0 || len(p.rows) >= changePreviewMaxRows {
 			left += len(h.Lines)
 			continue
 		}
@@ -351,7 +353,7 @@ func hunkFuncName(path string, h diff.Hunk) string {
 // two adjacent rows.
 func (p *changePreview) renderHunk(h diff.Hunk, budget *int) (left int) {
 	add := func(kind previewRowKind, row string) {
-		if len(p.rows) >= changePreviewMaxRows {
+		if left > 0 || len(p.rows) >= changePreviewMaxRows {
 			left++
 			return
 		}
@@ -386,6 +388,11 @@ func (p *changePreview) renderHunk(h diff.Hunk, budget *int) (left int) {
 			switch {
 			case s.del >= 0 && s.add >= 0:
 				p.changed++
+				// The two rows of an edit are shown together or not at all.
+				if len(p.rows)+2 > changePreviewMaxRows {
+					left += 2
+					continue
+				}
 				// The spans are of the text as the row shows it, so they are
 				// computed after previewText.
 				oldText, newText := previewText(dels[s.del].Content), previewText(adds[s.add].Content)

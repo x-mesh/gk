@@ -100,7 +100,10 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 			added += newText[newSpans[ni].Start:min(newSpans[ni].End, len(newText))]
 			ni++
 		}
-		gone = strings.TrimSpace(previewExpand(gone, 0))
+		// The deleted words are laid out where they go, once that is known:
+		// their tabs reach the tab stops of the row.
+		gone = strings.TrimSpace(gone)
+		deleted := strings.TrimSpace(previewExpand(gone, 0)) != ""
 		word := strings.TrimSpace(added)
 		at := col
 		switch {
@@ -115,7 +118,7 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 			e.marks = append(e.marks, previewMark{start: start, end: b.Len()})
 			touch(at, col)
 			write(added[lead+len(word):])
-		case gone != "":
+		case deleted:
 			write(added)
 			at = col
 			e.marks = append(e.marks, previewMark{start: b.Len(), end: b.Len() + len(previewCaret), caret: true})
@@ -124,7 +127,8 @@ func newPreviewEdit(num int, oldText, newText string) (*previewEdit, bool) {
 		default:
 			write(added)
 		}
-		if gone != "" {
+		if deleted {
+			gone = strings.TrimSpace(previewExpand(gone, at))
 			e.olds = append(e.olds, previewOldWord{col: at, text: gone})
 			touch(at, at+runewidth.StringWidth(gone))
 		}

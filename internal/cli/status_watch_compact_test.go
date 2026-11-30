@@ -500,11 +500,24 @@ func TestPreviewExpand(t *testing.T) {
 		{"한\tx", 0, "한  x"}, // a character of two columns before the tab
 		{"line\r", 0, "line"},
 		{"a\x1b[31mb", 0, "a[31mb"}, // no escape sequence reaches the terminal
+		{"a\u009b31mb", 0, "a31mb"}, // the C1 CSI starts one too
 	}
 	for _, tc := range cases {
 		if got := previewExpand(tc.s, tc.col); got != tc.want {
 			t.Errorf("previewExpand(%q, %d) = %q, want %q", tc.s, tc.col, got, tc.want)
 		}
+	}
+}
+
+// TestPreviewEditDeletedTabsAtTheirColumn: the tabs of deleted words are laid
+// out from the column the words go over, as the row shows them.
+func TestPreviewEditDeletedTabsAtTheirColumn(t *testing.T) {
+	e, ok := newPreviewEdit(1, "x a\tb y", "x c y")
+	if !ok || len(e.olds) != 1 {
+		t.Fatalf("edit = %+v, ok %v", e, ok)
+	}
+	if o := e.olds[0]; o.col != 2 || o.text != "a b" {
+		t.Errorf("deleted words = %+v, want %q at column 2", o, "a b")
 	}
 }
 

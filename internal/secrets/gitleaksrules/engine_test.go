@@ -310,7 +310,11 @@ func TestGKPasswordRules(t *testing.T) {
 		{"a.env", "API=https://ci:" + pw + "@host.invalid", "gk-url-credential", false},
 		{"a.env", "API=https://ci:" + pw + "@example-corp.com/v2", "gk-url-credential", true},
 		{"a.env", "API=https://ci:" + pw + "@db.example.com.evil.io/v2", "gk-url-credential", true},
-		{"a.env", "DATABASE_URL=postgres://app:hunter2" + "pass@db.internal/app", "gk-url-credential", false},
+		{"a.env", "DATABASE_URL=postgres://app:hunter2@db.internal/app", "gk-url-credential", false},
+		{"a.env", "DATABASE_URL=postgres://app:S3cr3t@db.internal/app", "gk-url-credential", false},
+		{"a.env", "DATABASE_URL=postgres://app:hunter2" + "pass@db.internal/app", "gk-url-credential", true},
+		{"a.env", "DATABASE_URL=postgres://app:s3cr3t" + "Prod2026@db.internal/app", "gk-url-credential", true},
+		{"a.yml", "password: hunter2", "gk-generic-password", false},
 
 		{"a.properties", "spring.datasource.url=jdbc:mysql://db:3306/app?user=root&password=" + pw, "gk-connection-string-password", true},
 		{"a.config", "ConnectionString=Server=sql;Database=app;User Id=sa;Password=" + sym + ";", "gk-connection-string-password", true},

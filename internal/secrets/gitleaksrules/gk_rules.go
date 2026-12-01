@@ -21,8 +21,9 @@ var placeholderValues = []string{
 	// be the password.
 	"^[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)*(?:Pass|Password|Passwd|Pwd)[,;)]?$|^(?:[A-Z][a-z0-9]+)+(?:Pass|Password|Passwd|Pwd)[,;)]?$",
 	"^(?:String|string|str|&str|Option<.*|SecretString|bool|int)[,;>)]?$",
-	// The stock fake passwords of tests and docs.
-	"(?i)^(?:hunter2|s3cr3t)",
+	// The stock fake passwords of tests and docs, as they are: a password
+	// that starts with one can be real.
+	"(?i)^(?:hunter2|s3cr3t)[,;)]?$",
 }
 
 // exampleHost matches a URL whose host is a domain reserved for examples

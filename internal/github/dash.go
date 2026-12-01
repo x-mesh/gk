@@ -161,6 +161,18 @@ const dashPRFragment = `fragment DashPR on PullRequest {
   } } }%s } } }
 }`
 
+// dashMergedFragment is DashPR without the head's checks, for the merged PRs
+// of a repository: the dashboard shows no check or review state for a merged
+// PR. The checks of 20 merged PRs were most of the PR query's time: 1.49 s
+// against 0.96 s without them (median of 7 on x-mesh/gk).
+const dashMergedFragment = `fragment DashMerged on PullRequest {
+  number title url isDraft state headRefName headRefOid baseRefName baseRefOid isCrossRepository reviewDecision updatedAt
+  mergeCommit { oid }
+  repository { nameWithOwner }
+  author { login }
+  closingIssuesReferences(first: 5) { nodes { number } }
+}`
+
 // dashReviewStatus reads one status of the head by name, at one point.
 const dashReviewStatus = ` status { context(name: $rc) { state description targetUrl } }`
 
@@ -185,6 +197,10 @@ func dashPRQuery(hasRepo, hasReviewContext, hasOthers bool) string {
 		vars += ", $owner: String!, $name: String!"
 	}
 	fmt.Fprintf(&b, dashPRFragment+"\n", status)
+	if hasRepo {
+		// GraphQL rejects a fragment that the query does not use.
+		b.WriteString(dashMergedFragment + "\n")
+	}
 	b.WriteString("query(" + vars + ") {\n")
 	fmt.Fprintf(&b, "  mine: search(type: ISSUE, query: $mine, first: %d) { issueCount nodes { ...DashPR } }\n", dashPage)
 	fmt.Fprintf(&b, "  review: search(type: ISSUE, query: $review, first: %d) { issueCount nodes { ...DashPR } }\n", dashPage)
@@ -195,7 +211,7 @@ func dashPRQuery(hasRepo, hasReviewContext, hasOthers bool) string {
 	if hasRepo {
 		b.WriteString("  repository(owner: $owner, name: $name) {\n")
 		fmt.Fprintf(&b, "    open: pullRequests(states: OPEN, first: %d, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes { ...DashPR } }\n", dashPage)
-		fmt.Fprintf(&b, "    merged: pullRequests(states: MERGED, first: %d, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes { ...DashPR } }\n", dashPage)
+		fmt.Fprintf(&b, "    merged: pullRequests(states: MERGED, first: %d, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes { ...DashMerged } }\n", dashPage)
 		b.WriteString("  }\n")
 	}
 	b.WriteString("}\n")

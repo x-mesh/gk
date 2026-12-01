@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -161,12 +163,12 @@ func TestForecastPairWithoutIdentityIsDeterministic(t *testing.T) {
 	var oids []string
 	for range 2 {
 		resetForecastMemo()
-		merged := map[int]string{}
-		res := forecastPair(ctx, runner, commitRunner, merged, base, dashForecastPR{Number: 1, HeadOID: heads["a"]}, scan.treeOID, dashForecastPR{Number: 2, HeadOID: heads["b"]})
+		temps := &forecastTemps{}
+		res := forecastPair(ctx, runner, commitRunner, temps, base, dashForecastPR{Number: 1, HeadOID: heads["a"]}, scan.treeOID, dashForecastPR{Number: 2, HeadOID: heads["b"]})
 		if res.err != nil {
 			t.Fatalf("forecastPair: %v", res.err)
 		}
-		oids = append(oids, merged[1])
+		oids = append(oids, temps.oid(1))
 	}
 	if oids[0] == "" || oids[0] != oids[1] {
 		t.Errorf("temporary commits = %v, want one OID twice", oids)
@@ -294,6 +296,45 @@ func TestDashQuoteAlternate(t *testing.T) {
 	} {
 		if got := dashQuoteAlternate(in); got != want {
 			t.Errorf("dashQuoteAlternate(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// The merges of a forecast run at once, and the groups must still read as
+// the one-at-a-time run gives them: conflicts, clean PRs, and the order of
+// pairs.
+func TestForecastPRConflictsParallelMatchesSequential(t *testing.T) {
+	r := testutil.NewRepo(t)
+	for i := range 12 {
+		r.WriteFile(fmt.Sprintf("f%02d.txt", i), fmt.Sprintf("line %d\n", i))
+	}
+	r.Commit("base")
+	r.RunGit("update-ref", "refs/remotes/origin/main", "HEAD")
+	var prs []dashForecastPR
+	for i := range 8 {
+		r.RunGit("checkout", "-q", "-b", fmt.Sprintf("pr%d", i), "refs/remotes/origin/main")
+		file := fmt.Sprintf("f%02d.txt", i)
+		if i%3 == 0 {
+			file = "f11.txt" // PRs 1, 4, and 7 change one file: three conflicting pairs
+		}
+		r.WriteFile(file, fmt.Sprintf("changed by %d\n", i))
+		prs = append(prs, dashForecastPR{Number: i + 1, Base: "main", HeadOID: r.Commit(fmt.Sprintf("pr %d", i)), UpdatedAt: time.Now().Add(-time.Duration(i) * time.Minute)})
+	}
+	runner := &git.ExecRunner{Dir: r.Dir}
+	saved := dashForecastWorkers
+	t.Cleanup(func() { dashForecastWorkers = saved })
+	run := func(workers int) []dashForecastGroup {
+		dashForecastWorkers = workers
+		resetForecastMemo()
+		return forecastPRConflicts(context.Background(), runner, "origin", prs, dashForecastLimit, dashForecastBudget)
+	}
+	want := run(1)
+	if len(want) != 1 || len(want[0].Pairs) != 3 || len(want[0].Clean) != 8 {
+		t.Fatalf("sequential groups = %+v, want 8 clean PRs and 3 conflicting pairs", want)
+	}
+	for range 3 {
+		if got := run(4); !reflect.DeepEqual(got, want) {
+			t.Fatalf("parallel groups = %+v, want %+v", got, want)
 		}
 	}
 }

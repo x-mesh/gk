@@ -802,7 +802,7 @@ func rustCode(content string) string {
 		case s[i] == '\'':
 			// A character literal, not a lifetime: an escape, or one
 			// character and the closing quote.
-			if strings.HasPrefix(s[i+1:], "\\") {
+			if strings.HasPrefix(s[i+1:], "\\") && i+3 <= len(s) {
 				if end := strings.IndexByte(s[i+3:], '\''); end >= 0 {
 					blank(i, i+3+end+1)
 					i += 3 + end + 1

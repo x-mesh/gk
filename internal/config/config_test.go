@@ -58,6 +58,11 @@ func TestSecretsConfigSkipped(t *testing.T) {
 		"a.properties":                  true,
 		"lib/app.jar!xa.properties":     false,
 		"a.properties.jar!b.yml":        false,
+		// "!" in the name of a file that is not an archive.
+		"docs/why!a.properties":              false,
+		"docs/why!a.properties.md":           false,
+		"lib/app.jar!docs/why!a.properties":  false,
+		"lib/app.jar!inner.zip!a.properties": true,
 	} {
 		if got := names.Skipped(path); got != want {
 			t.Errorf("a.properties: Skipped(%q) = %v, want %v", path, got, want)

@@ -2,8 +2,11 @@ package config
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/x-mesh/gk/internal/secrets"
 )
 
 // Config holds the full resolved configuration for gk.
@@ -569,18 +572,32 @@ func (s SecretsConfig) Disabled(id string) bool {
 }
 
 // Skipped reports whether SkipPaths matches the file at p. For a file in an
-// archive (app.jar!conf/a.yml), each archive path is matched as well.
+// archive (app.jar!conf/a.yml), each archive path is matched as well, and a
+// pattern with no slash also matches the path of the file in the innermost
+// archive. A "!" is the archive separator only after the name of an
+// archive: a file may have one in its name.
 func (s SecretsConfig) Skipped(p string) bool {
 	if len(s.SkipPaths) == 0 {
 		return false
 	}
-	parts := strings.Split(p, "!")
-	for i := range parts {
-		candidate := strings.Join(parts[:i+1], "!")
-		for _, pat := range s.SkipPaths {
-			if re := skipPathRegexp(strings.TrimSpace(pat)); re != nil && re.MatchString(candidate) {
-				return true
-			}
+	var paths []string
+	inner := ""
+	parts := strings.Split(p, secrets.ArchiveSeparator)
+	for i := range parts[:len(parts)-1] {
+		if archive := strings.Join(parts[:i+1], secrets.ArchiveSeparator); secrets.IsArchive(archive) {
+			paths = append(paths, archive)
+			inner = strings.Join(parts[i+1:], secrets.ArchiveSeparator)
+		}
+	}
+	paths = append(paths, p)
+	for _, pat := range s.SkipPaths {
+		pat = strings.TrimSpace(pat)
+		re := skipPathRegexp(pat)
+		if re == nil {
+			continue
+		}
+		if slices.ContainsFunc(paths, re.MatchString) || inner != "" && !strings.Contains(pat, "/") && re.MatchString(inner) {
+			return true
 		}
 	}
 	return false
@@ -590,8 +607,7 @@ var skipPathCache sync.Map // pattern → *regexp.Regexp (nil when empty)
 
 // skipPathRegexp compiles a secrets.skip_paths pattern. * and ? stay inside
 // one path segment, ** crosses segments, and a pattern with no slash
-// matches the last segment, which for a file in an archive starts after the
-// "!".
+// matches the last segment.
 func skipPathRegexp(pat string) *regexp.Regexp {
 	if pat == "" {
 		return nil
@@ -603,7 +619,7 @@ func skipPathRegexp(pat string) *regexp.Regexp {
 	if strings.Contains(pat, "/") {
 		b.WriteString("^")
 	} else {
-		b.WriteString("(?:^|[/!])")
+		b.WriteString("(?:^|/)")
 	}
 	body := strings.TrimPrefix(pat, "/")
 	for i := 0; i < len(body); i++ {

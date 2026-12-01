@@ -220,6 +220,18 @@ func TestScanPayloadSkipFile(t *testing.T) {
 	}
 }
 
+// Skipped is the count of this scan: with no SkipFile it is 0, whatever it
+// held before.
+func TestScanPayloadSkippedWithoutSkipFile(t *testing.T) {
+	skipped := 5
+	if _, err := ScanPayload(context.Background(), secrets.PayloadFileHeader("a.txt")+"\nhello\n", SecretGateOptions{Skipped: &skipped}, nil); err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	if skipped != 0 {
+		t.Errorf("skipped = %d, want 0", skipped)
+	}
+}
+
 // installFakeGitleaks puts a gitleaks script first on PATH. It reports one
 // "custom-rule" finding at line 1 of every file under its working directory
 // and appends its arguments and working directory to the returned log file.

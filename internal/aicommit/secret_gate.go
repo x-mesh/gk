@@ -206,6 +206,9 @@ func ScanPayload(ctx context.Context, payload string, opts SecretGateOptions, gl
 		}
 	}
 
+	if opts.Skipped != nil {
+		*opts.Skipped = 0
+	}
 	if opts.SkipFile != nil {
 		var kept, skipped []SecretFinding
 		for _, f := range out {

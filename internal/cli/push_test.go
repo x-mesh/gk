@@ -1152,6 +1152,8 @@ func TestRustTestModules(t *testing.T) {
 		{"a lifetime", "#[cfg(test)]\nmod tests {\n    fn f<'a>(s: &'a str) -> &'a str { s }\n}\nfn g() {}\n", []lineRange{{1, 4}}},
 		{"a module in a file", "#[cfg(test)]\nmod tests;\nconst URL: &str = \"x\";\n", nil},
 		{"a body that does not close", "#[cfg(test)]\nmod tests {\nconst URL: &str = \"x\";\n", nil},
+		{"an escape at the end of the file", "#[cfg(test)]\nmod tests {\n}\nconst C: char = '\\", []lineRange{{1, 3}}},
+		{"a quote at the end of the file", "fn a() {}\n'", nil},
 		{"two modules", "#[cfg(test)]\nmod a {\n}\nfn f() {}\n#[cfg(test)]\nmod b {}\n", []lineRange{{1, 3}, {5, 6}}},
 	} {
 		if got := rustTestModules(c.src); !slices.Equal(got, c.want) {

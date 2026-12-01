@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -228,7 +229,7 @@ func applyCommitPlan(cmd *cobra.Command, ctx context.Context, runner git.Runner,
 		return perr
 	}
 	findings, serr := aicommit.ScanPayload(ctx, payload, aicommit.SecretGateOptions{
-		AllowKinds:  flags.allowSecretKinds,
+		AllowKinds:  slices.Concat(flags.allowSecretKinds, cfg.Secrets.DisableRules),
 		RunGitleaks: true,
 		RepoDir:     repoRoot,
 	}, nil)

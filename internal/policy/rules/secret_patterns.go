@@ -23,6 +23,7 @@ import (
 	"github.com/x-mesh/gk/internal/policy"
 	"github.com/x-mesh/gk/internal/scan"
 	"github.com/x-mesh/gk/internal/secrets"
+	"github.com/x-mesh/gk/internal/secrets/gitleaksrules"
 )
 
 const secretFindingHint = "rotate the secret; add a gitleaks:allow comment on the line only if it was intentional"
@@ -46,6 +47,38 @@ type SecretPatternsRule struct {
 	// built-in scan.
 	ScanDiff func(diff string) []secrets.Finding
 	ScanFile func(path, content string) []secrets.Finding
+
+	// ScanDiffGK and ScanFileGK scan with only the rules that gk adds to the
+	// gitleaks ruleset. When the gitleaks binary runs, they scan the same
+	// scope next to it, and the files inside archives get the whole ruleset
+	// through ScanFile, because gitleaks does not open archives by default.
+	// Either nil leaves the gitleaks result alone.
+	ScanDiffGK func(diff string) []secrets.Finding
+	ScanFileGK func(path, content string) []secrets.Finding
+
+	// ScanDiffBlobs and ScanDiffGKBlobs, when set, replace ScanDiff and
+	// ScanDiffGK for a patch, and read the post-image of a YAML file through
+	// the blob func to find the parent keys above a hunk.
+	ScanDiffBlobs   func(diff string, blob func(id string) (string, bool)) []secrets.Finding
+	ScanDiffGKBlobs func(diff string, blob func(id string) (string, bool)) []secrets.Finding
+
+	// DisabledRule reports whether the config turns a rule off by its ID
+	// (secrets.disable_rules). Its findings are dropped, and a notice counts
+	// them. Nil keeps every rule.
+	DisabledRule func(id string) bool
+
+	// NoScanBesideGitleaks turns off the scan next to the gitleaks binary
+	// (secrets.scan_beside_gitleaks: false).
+	NoScanBesideGitleaks bool
+
+	// SkipPath reports whether the ruleset skips a path, as its global path
+	// allowlist skips images and fonts. A scan does not read such a blob to
+	// look for UTF-16 text. Nil skips nothing.
+	SkipPath func(path string) bool
+
+	// textScan, when set, replaces ScanFile for a file that is not inside an
+	// archive. The scan next to gitleaks sets it to ScanFileGK.
+	textScan func(path, content string) []secrets.Finding
 
 	// ScannerLabel describes the injected scanner in the fallback notice. It
 	// is a func so a lazily loaded ruleset is not compiled until a scan
@@ -132,7 +165,21 @@ func (r *SecretPatternsRule) Evaluate(ctx context.Context, in policy.Input) ([]p
 		return nil, fmt.Errorf("secret_patterns: %w", err)
 	}
 
-	out := convertFindings(findings, in.Reveal)
+	kept := findings[:0]
+	dropped := 0
+	for _, f := range findings {
+		if r.disabled(f.RuleID) {
+			dropped++
+			continue
+		}
+		kept = append(kept, f)
+	}
+	out := append(convertFindings(kept, in.Reveal), r.disabledNotices(dropped)...)
+	extra, err := r.scanBesideGitleaks(ctx, in, opts.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, extra...)
 	if in.Verify {
 		out = append(out, policy.Violation{
 			RuleID:   r.Name(),
@@ -177,9 +224,9 @@ func scopeLabel(in policy.Input) string {
 	case in.Staged:
 		return "staged changes"
 	case in.History:
-		return "the history of every ref"
+		return "the history of every ref and stash entry"
 	default:
-		return "tracked files"
+		return "tracked and untracked files (ignored files excluded)"
 	}
 }
 
@@ -207,28 +254,11 @@ func (r *SecretPatternsRule) evaluateBuiltin(ctx context.Context, in policy.Inpu
 		}
 	}
 
-	var (
-		findings []secrets.Finding
-		archives archiveReport
-		err      error
-	)
-	readers := in.ArchiveReaders
-	if readers < 1 {
-		readers = DefaultArchiveReaders
-	}
-	switch {
-	case in.Staged:
-		findings, archives, err = r.scanDiff(ctx, in.Runner, oci, readers,
-			append([]string{"diff", "--cached", "--no-color"}, archivePatchExclude...),
-			[]string{"diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames"})
-	case in.History:
-		findings, archives, err = r.scanHistory(ctx, in.Runner, oci, readers)
-	default:
-		findings, archives, err = r.scanTrackedFiles(ctx, in.Runner, oci)
-	}
+	findings, archives, err := r.scanScope(ctx, in, oci)
 	if err != nil {
 		return nil, err
 	}
+	findings, dropped := r.dropDisabled(findings)
 	if archives.opened > 0 {
 		notice.Message += fmt.Sprintf(", including the files in %d archive(s)", archives.opened)
 	}
@@ -250,7 +280,38 @@ func (r *SecretPatternsRule) evaluateBuiltin(ctx context.Context, in policy.Inpu
 		}
 	}
 
-	out := []policy.Violation{notice}
+	out := append([]policy.Violation{notice}, r.findingViolations(findings, in, verified)...)
+	out = append(out, r.disabledNotices(dropped)...)
+	out = append(out, archiveNotices(archives, in)...)
+	if verify {
+		out = append(out, verifySummary(r.Name(), verified))
+	}
+	return out, nil
+}
+
+// scanScope scans what the input asks for: the staged changes, the history
+// of every ref, or by default the current content of the tracked files.
+func (r *SecretPatternsRule) scanScope(ctx context.Context, in policy.Input, oci *ociProfileSink) ([]secrets.Finding, archiveReport, error) {
+	readers := in.ArchiveReaders
+	if readers < 1 {
+		readers = DefaultArchiveReaders
+	}
+	switch {
+	case in.Staged:
+		return r.scanDiff(ctx, in.Runner, oci, readers,
+			append([]string{"diff", "--cached", "--no-color"}, archivePatchExclude...),
+			[]string{"diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames"})
+	case in.History:
+		return r.scanHistory(ctx, in.Runner, oci, readers)
+	default:
+		return r.scanTrackedFiles(ctx, in.Runner, oci)
+	}
+}
+
+// findingViolations maps findings of the embedded engine to violations.
+// verified holds the results of --verify by Credential.ID, or nil.
+func (r *SecretPatternsRule) findingViolations(findings []secrets.Finding, in policy.Input, verified map[string]policy.Verification) []policy.Violation {
+	out := make([]policy.Violation, 0, len(findings))
 	for _, f := range findings {
 		v := policy.Violation{
 			RuleID:   r.Name(),
@@ -274,6 +335,13 @@ func (r *SecretPatternsRule) evaluateBuiltin(ctx context.Context, in policy.Inpu
 		}
 		out = append(out, v)
 	}
+	return out
+}
+
+// archiveNotices returns the notices of the archives a scan could not open
+// or read in full.
+func archiveNotices(archives archiveReport, in policy.Input) []policy.Violation {
+	out := make([]policy.Violation, 0, len(archives.notices))
 	for _, n := range archives.notices {
 		// A blob deep in the history cannot be removed without a rewrite,
 		// so an archive there that the scan could not open does not fail
@@ -283,10 +351,119 @@ func (r *SecretPatternsRule) evaluateBuiltin(ctx context.Context, in policy.Inpu
 		}
 		out = append(out, n)
 	}
-	if verify {
-		out = append(out, verifySummary(r.Name(), verified))
+	return out
+}
+
+// scanBesideGitleaks scans what the gitleaks binary does not when a repo's
+// gitleaks config makes it run: the rules gk adds to the gitleaks ruleset,
+// and the files inside archives with the whole embedded ruleset. Without it,
+// adding a .gitleaksignore dropped those findings with no notice.
+//
+// A finding whose fingerprint .gitleaksignore lists is dropped, as gitleaks
+// drops its own. The allowlists of .gitleaks.toml are not read; the notice
+// says so.
+func (r *SecretPatternsRule) scanBesideGitleaks(ctx context.Context, in policy.Input, workDir string) ([]policy.Violation, error) {
+	if in.Runner == nil || !r.builtinReady() || r.ScanDiffGK == nil || r.ScanFileGK == nil || r.NoScanBesideGitleaks {
+		return nil, nil
 	}
-	return out, nil
+	gk := *r
+	gk.ScanDiff, gk.ScanDiffBlobs = r.ScanDiffGK, r.ScanDiffGKBlobs
+	gk.textScan = r.ScanFileGK
+	findings, archives, err := gk.scanScope(ctx, in, nil)
+	if err != nil {
+		return nil, err
+	}
+	ignored, err := readGitleaksIgnore(workDir)
+	if err != nil {
+		return nil, err
+	}
+	findings, dropped := r.dropDisabled(findings)
+	kept := findings[:0]
+	for _, f := range findings {
+		if !ignoredByGitleaks(ignored, f) {
+			kept = append(kept, f)
+		}
+	}
+	notice := policy.Violation{
+		RuleID:   r.Name(),
+		Severity: policy.SeverityInfo,
+		Message:  "gitleaks ran because of the repo gitleaks config; gk also scanned " + scopeLabel(in) + " with the rules it adds to gitleaks and the files inside .jar/.war/.ear/.zip archives with its whole ruleset",
+		Hint:     "the allowlists of .gitleaks.toml do not apply to these findings; list a finding's fingerprint in .gitleaksignore or add a gitleaks:allow comment on its line",
+	}
+	if archives.opened > 0 {
+		notice.Message += fmt.Sprintf(" (%d archive(s))", archives.opened)
+	}
+	out := append([]policy.Violation{notice}, r.findingViolations(kept, in, nil)...)
+	out = append(out, r.disabledNotices(dropped)...)
+	return append(out, archiveNotices(archives, in)...), nil
+}
+
+func (r *SecretPatternsRule) disabled(id string) bool {
+	return r.DisabledRule != nil && r.DisabledRule(id)
+}
+
+// dropDisabled removes the findings of the rules that the config turns off
+// and returns how many it removed.
+func (r *SecretPatternsRule) dropDisabled(findings []secrets.Finding) ([]secrets.Finding, int) {
+	if r.DisabledRule == nil {
+		return findings, 0
+	}
+	kept := findings[:0]
+	for _, f := range findings {
+		if !r.disabled(f.Kind) {
+			kept = append(kept, f)
+		}
+	}
+	return kept, len(findings) - len(kept)
+}
+
+// disabledNotices counts the findings that secrets.disable_rules dropped, so
+// a rule turned off does not read as a clean scan.
+func (r *SecretPatternsRule) disabledNotices(n int) []policy.Violation {
+	if n == 0 {
+		return nil
+	}
+	return []policy.Violation{{
+		RuleID:   r.Name(),
+		Severity: policy.SeverityInfo,
+		Message:  fmt.Sprintf("%d finding(s) of rules that secrets.disable_rules turns off were not reported", n),
+		Hint:     "gk config unset secrets.disable_rules shows them again",
+	}}
+}
+
+// readGitleaksIgnore reads the fingerprints that .gitleaksignore in dir
+// lists, or none when there is no such file.
+func readGitleaksIgnore(dir string) (map[string]bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, ".gitleaksignore"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secret_patterns: read .gitleaksignore: %w", err)
+	}
+	set := map[string]bool{}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			set[line] = true
+		}
+	}
+	return set, nil
+}
+
+// ignoredByGitleaks reports whether set lists the fingerprint of f in either
+// form gitleaks 8.30.1 accepts: file:rule:line, which matches in every
+// commit, or commit:file:rule:line.
+func ignoredByGitleaks(set map[string]bool, f secrets.Finding) bool {
+	fp := f.File + ":" + f.Kind + ":" + strconv.Itoa(f.FileLine)
+	return set[fp] || (f.Commit != "" && set[f.Commit+":"+fp])
+}
+
+// scanText scans a file that is not inside an archive.
+func (r *SecretPatternsRule) scanText(path, content string) []secrets.Finding {
+	if r.textScan != nil {
+		return r.textScan(path, content)
+	}
+	return r.ScanFile(path, content)
 }
 
 // archivePatchExclude leaves the archives out of the patches, because the
@@ -296,7 +473,7 @@ func (r *SecretPatternsRule) evaluateBuiltin(ctx context.Context, in policy.Inpu
 // no built-in path rule matches an archive name.
 var archivePatchExclude = func() []string {
 	args := []string{"--"}
-	for _, ext := range secrets.ZipArchiveExts {
+	for _, ext := range secrets.ArchiveExts {
 		args = append(args, ":(top,exclude,glob,icase)**/*"+ext)
 	}
 	return args
@@ -320,19 +497,116 @@ func (r *SecretPatternsRule) patchBatchBytes(n int) int {
 	return patchBudgetBytes / max(n, 1)
 }
 
+// patchResult is what scanPatch found in one patch.
+type patchResult struct {
+	findings []secrets.Finding
+	// yamlSkipped counts the YAML files scanned without the parent keys
+	// above their hunks; see BlobReader.
+	yamlSkipped int
+	// binaries are the files that the patch calls binary, with full blob
+	// ids, for the UTF-16 check. SkipPath leaves out images and fonts.
+	binaries []archiveRef
+}
+
 // scanPatch scans the patch that git prints for args, a batch of whole
 // files at a time. The engine scans each file on its own, and the OCI
 // profile search stops at a file header, so the findings do not depend on
 // where a batch ends.
-func (r *SecretPatternsRule) scanPatch(ctx context.Context, runner git.Runner, oci *ociProfileSink, slot, limit int, args []string) ([]secrets.Finding, error) {
+func (r *SecretPatternsRule) scanPatch(ctx context.Context, runner git.Runner, oci *ociProfileSink, slot, limit int, args []string) (patchResult, error) {
+	blobs := NewBlobReader(ctx, runner)
+	scanDiff := r.ScanDiff
+	if r.ScanDiffBlobs != nil {
+		scanDiff = func(d string) []secrets.Finding { return r.ScanDiffBlobs(d, blobs.Read) }
+	}
+	var bins binaryFiles
+	found, err := r.streamPatch(ctx, runner, oci, slot, limit, args, scanDiff, &bins)
+	if err == nil {
+		err = blobs.Err()
+	}
+	if err != nil {
+		return patchResult{}, err
+	}
+	binaries, err := r.fullBlobIDs(ctx, runner, bins.refs)
+	if err != nil {
+		return patchResult{}, err
+	}
+	return patchResult{findings: found, yamlSkipped: blobs.Skipped(), binaries: binaries}, nil
+}
+
+// binaryFiles collects, line by line, the files of a patch that git calls
+// binary: a "Binary files … differ" line in a file's header, with the
+// post-image blob id of its index line.
+type binaryFiles struct {
+	header, blob string
+	refs         []archiveRef
+}
+
+func (b *binaryFiles) line(line string) {
+	switch {
+	case strings.HasPrefix(line, "diff --git "):
+		b.header, b.blob = strings.TrimRight(line, "\n"), ""
+	case strings.HasPrefix(line, "index ") && b.header != "":
+		if _, ids, ok := strings.Cut(strings.TrimRight(line, "\n"), ".."); ok {
+			b.blob, _, _ = strings.Cut(ids, " ")
+		}
+	case strings.HasPrefix(line, "Binary files ") && b.header != "":
+		if strings.Trim(b.blob, "0") != "" {
+			b.refs = append(b.refs, archiveRef{blob: b.blob, path: gitleaksrules.HeaderPath(b.header), text: true})
+		}
+		b.header = ""
+	}
+}
+
+// fullBlobIDs replaces the abbreviated blob ids of refs with full ones, and
+// drops the refs whose path SkipPath skips or whose id names no blob.
+func (r *SecretPatternsRule) fullBlobIDs(ctx context.Context, runner git.Runner, refs []archiveRef) ([]archiveRef, error) {
+	var keep []archiveRef
+	var ids strings.Builder
+	for _, ref := range refs {
+		if ref.path == "" || secrets.IsArchive(ref.path) || r.SkipPath != nil && r.SkipPath(ref.path) {
+			continue
+		}
+		keep = append(keep, ref)
+		ids.WriteString(ref.blob + "\n")
+	}
+	if len(keep) == 0 {
+		return nil, nil
+	}
+	stream, ok := runner.(git.Streamer)
+	if !ok {
+		return nil, nil
+	}
+	var out bytes.Buffer
+	if err := stream.Stream(ctx, strings.NewReader(ids.String()), &out, "cat-file", "--batch-check"); err != nil {
+		return nil, fmt.Errorf("secret_patterns: built-in scan: %w", err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	var full []archiveRef
+	for i, ref := range keep {
+		if i >= len(lines) {
+			break
+		}
+		// "<oid> blob <size>", or "<id> missing" and "<id> ambiguous".
+		if f := strings.Fields(lines[i]); len(f) == 3 && f[1] == "blob" {
+			ref.blob = f[0]
+			full = append(full, ref)
+		}
+	}
+	return full, nil
+}
+
+func (r *SecretPatternsRule) streamPatch(ctx context.Context, runner git.Runner, oci *ociProfileSink, slot, limit int, args []string, scanDiff func(string) []secrets.Finding, bins *binaryFiles) ([]secrets.Finding, error) {
 	stream, ok := runner.(git.Streamer)
 	if !ok {
 		diff, err := scanCommand(ctx, runner, args...)
 		if err != nil {
 			return nil, err
 		}
+		for line := range strings.SplitSeq(diff, "\n") {
+			bins.line(line)
+		}
 		oci.scan(slot, diff)
-		return r.ScanDiff(diff), nil
+		return scanDiff(diff), nil
 	}
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
@@ -361,7 +635,7 @@ func (r *SecretPatternsRule) scanPatch(ctx context.Context, runner git.Runner, o
 		}
 		diff := batch.String()
 		batch.Reset()
-		found = append(found, attachCommit(r.ScanDiff(diff))...)
+		found = append(found, attachCommit(scanDiff(diff))...)
 		oci.scan(slot, diff)
 	}
 	in := bufio.NewReaderSize(pr, 1<<20)
@@ -378,6 +652,7 @@ func (r *SecretPatternsRule) scanPatch(ctx context.Context, runner git.Runner, o
 		if strings.HasPrefix(line, "diff --git ") && batch.Len() >= limit {
 			flush()
 		}
+		bins.line(line)
 		batch.WriteString(line)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -402,7 +677,7 @@ func (r *SecretPatternsRule) scanPatch(ctx context.Context, runner git.Runner, o
 // scanDiff scans the patch of one `git diff` and the archives that the raw
 // form of the same diff adds or changes.
 func (r *SecretPatternsRule) scanDiff(ctx context.Context, runner git.Runner, oci *ociProfileSink, readers int, patchArgs, rawArgs []string) ([]secrets.Finding, archiveReport, error) {
-	findings, err := r.scanPatch(ctx, runner, oci, oci.grow(1), r.patchBatchBytes(1), patchArgs)
+	res, err := r.scanPatch(ctx, runner, oci, oci.grow(1), r.patchBatchBytes(1), patchArgs)
 	if err != nil {
 		return nil, archiveReport{}, err
 	}
@@ -410,8 +685,23 @@ func (r *SecretPatternsRule) scanDiff(ctx context.Context, runner git.Runner, oc
 	if err != nil {
 		return nil, archiveReport{}, err
 	}
-	found, report, err := r.scanArchiveBlobs(ctx, runner, oci, readers, rawArchives(raw))
-	return append(findings, found...), report, err
+	found, report, err := r.scanArchiveBlobs(ctx, runner, oci, readers, append(rawArchives(raw), res.binaries...))
+	report.notices = append(report.notices, r.yamlSkippedNotices(res.yamlSkipped)...)
+	return append(res.findings, found...), report, err
+}
+
+// yamlSkippedNotices tells how many YAML files were scanned without the
+// parent keys above their hunks, when any were.
+func (r *SecretPatternsRule) yamlSkippedNotices(n int) []policy.Violation {
+	if n == 0 {
+		return nil
+	}
+	return []policy.Violation{{
+		RuleID:   r.Name(),
+		Severity: policy.SeverityInfo,
+		Message:  fmt.Sprintf("%d YAML file(s) scanned without the keys above their changed lines", n),
+		Hint:     fmt.Sprintf("a file larger than %d MiB or one whose content is not in the repository (a partial clone) is not read; the keys on the changed lines are still checked", mib(BlobReaderMax)),
+	}}
 }
 
 // bindOCIKeys replaces the private-key candidates that a profile names with
@@ -534,7 +824,7 @@ func (f trackedWorktreeFile) readAll() ([]byte, error) { return os.ReadFile(f.fu
 // at an archive path, because a part that is not scanned would read as clean.
 func (r *SecretPatternsRule) scanWorktreeFile(f trackedWorktreeFile, oci *ociProfileSink, slot int) ([]secrets.Finding, archiveResult, error) {
 	readErr := func(err error) error { return fmt.Errorf("secret_patterns: read %s: %w", f.rel, err) }
-	if secrets.IsZipArchive(f.rel) {
+	if secrets.IsArchive(f.rel) {
 		if n := r.tooLarge(f.rel, f.size); n != nil {
 			prefix, err := f.sniff()
 			if err != nil {
@@ -549,7 +839,7 @@ func (r *SecretPatternsRule) scanWorktreeFile(f trackedWorktreeFile, oci *ociPro
 				content = string(data)
 			}
 			oci.scan(slot, content)
-			return r.ScanFile(f.rel, content), archiveResult{notice: n}, nil
+			return r.scanText(f.rel, content), archiveResult{notice: n}, nil
 		}
 		data, err := f.readAll()
 		if err != nil {
@@ -562,9 +852,18 @@ func (r *SecretPatternsRule) scanWorktreeFile(f trackedWorktreeFile, oci *ociPro
 	if err != nil {
 		return nil, archiveResult{}, readErr(err)
 	}
+	if _, ok := secrets.DecodeUTF16(prefix); ok {
+		data, err := f.readAll()
+		if err != nil {
+			return nil, archiveResult{}, readErr(err)
+		}
+		content, _ := secrets.DecodeUTF16(data)
+		oci.scan(slot, content)
+		return r.scanText(f.rel, content), archiveResult{}, nil
+	}
 	if secrets.LooksBinary(prefix) {
 		oci.scan(slot, "")
-		return r.ScanFile(f.rel, ""), archiveResult{}, nil
+		return r.scanText(f.rel, ""), archiveResult{}, nil
 	}
 	data := prefix
 	if len(prefix) == secrets.BinarySniff {
@@ -574,7 +873,7 @@ func (r *SecretPatternsRule) scanWorktreeFile(f trackedWorktreeFile, oci *ociPro
 	}
 	content := string(data)
 	oci.scan(slot, content)
-	return r.ScanFile(f.rel, content), archiveResult{}, nil
+	return r.scanText(f.rel, content), archiveResult{}, nil
 }
 
 // scanTrackedArchive scans a tracked file at an archive path as
@@ -582,23 +881,25 @@ func (r *SecretPatternsRule) scanWorktreeFile(f trackedWorktreeFile, oci *ociPro
 // open as a zip file is scanned as text, with no archive notice.
 func (r *SecretPatternsRule) scanTrackedArchive(rel string, data []byte, oci *ociProfileSink, slot int) ([]secrets.Finding, archiveResult) {
 	content := string(data)
-	if !secrets.LooksBinary(data) && !secrets.OpensAsZip(data) {
+	if !secrets.LooksBinary(data) && !secrets.OpensAsArchive(data) {
 		oci.scan(slot, content)
-		return r.ScanFile(rel, content), archiveResult{}
+		return r.scanText(rel, content), archiveResult{}
 	}
 	if secrets.LooksBinary(data) {
 		content = ""
 	}
-	findings := r.ScanFile(rel, content)
+	findings := r.scanText(rel, content)
 	oci.scan(slot, content)
 	arch := r.scanArchive(rel, data, oci, slot)
 	return append(findings, arch.findings...), arch
 }
 
-// scanTrackedFiles scans the working-tree content of every tracked file, so
-// uncommitted edits count and ignored files do not. Files are read and
-// scanned in parallel; findings keep `git ls-files` order. A binary file is
-// matched by path only, which is what path rules such as pkcs12-file need.
+// scanTrackedFiles scans the working-tree content of every tracked file and
+// of every untracked file that is not ignored, so uncommitted edits and new
+// files count and ignored files do not. Files are read and scanned in
+// parallel; findings keep `git ls-files` order, tracked files first. A binary
+// file is matched by path only, which is what path rules such as pkcs12-file
+// need.
 func (r *SecretPatternsRule) scanTrackedFiles(ctx context.Context, runner git.Runner, oci *ociProfileSink) ([]secrets.Finding, archiveReport, error) {
 	top, err := scanCommand(ctx, runner, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -611,8 +912,13 @@ func (r *SecretPatternsRule) scanTrackedFiles(ctx context.Context, runner git.Ru
 	if err != nil {
 		return nil, archiveReport{}, err
 	}
+	// A new file is the one most often committed by mistake.
+	untracked, err := scanCommand(ctx, runner, "ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/")
+	if err != nil {
+		return nil, archiveReport{}, err
+	}
 	var paths []string
-	for p := range strings.SplitSeq(listing, "\x00") {
+	for p := range strings.SplitSeq(listing+untracked, "\x00") {
 		if p != "" {
 			paths = append(paths, p)
 		}
@@ -676,7 +982,11 @@ const (
 // secret added while resolving a conflict is scanned. gk needs git 2.38 or
 // later, and --remerge-diff came in 2.36.
 func (r *SecretPatternsRule) scanHistory(ctx context.Context, runner git.Runner, oci *ociProfileSink, readers int) ([]secrets.Finding, archiveReport, error) {
-	revs, err := scanCommand(ctx, runner, "rev-list", "--all")
+	stashes, err := stashCommits(ctx, runner)
+	if err != nil {
+		return nil, archiveReport{}, err
+	}
+	revs, err := scanCommand(ctx, runner, append([]string{"rev-list", "--all"}, stashes...)...)
 	if err != nil {
 		return nil, archiveReport{}, err
 	}
@@ -692,6 +1002,7 @@ func (r *SecretPatternsRule) scanHistory(ctx context.Context, runner git.Runner,
 	}
 
 	results := make([][]secrets.Finding, len(chunks))
+	skipped := make([]int, len(chunks))
 	refs := make([][]archiveRef, len(chunks))
 	oci.grow(len(chunks))
 	batch := r.patchBatchBytes(min(len(chunks), workers))
@@ -702,11 +1013,11 @@ func (r *SecretPatternsRule) scanHistory(ctx context.Context, runner git.Runner,
 			// The commit of a finding comes from the "commit <sha>" header,
 			// so the format must not follow format.pretty or log.decorate.
 			args := append([]string{"log", "-p", "-U0", "--no-color", "--pretty=medium", "--no-decorate", "--remerge-diff", "--no-walk=unsorted"}, chunk...)
-			found, err := r.scanPatch(gctx, runner, oci, i, batch, append(args, archivePatchExclude...))
+			res, err := r.scanPatch(gctx, runner, oci, i, batch, append(args, archivePatchExclude...))
 			if err != nil {
 				return err
 			}
-			results[i] = found
+			results[i], skipped[i] = res.findings, res.yamlSkipped
 			// A patch shows only "Binary files differ" for an archive, so
 			// the blob ids come from a raw diff. Without rename detection a
 			// renamed archive is listed as added, and its new content is
@@ -716,7 +1027,7 @@ func (r *SecretPatternsRule) scanHistory(ctx context.Context, runner git.Runner,
 			if err != nil {
 				return err
 			}
-			refs[i] = rawArchives(raw)
+			refs[i] = append(rawArchives(raw), res.binaries...)
 			return nil
 		})
 	}
@@ -728,7 +1039,81 @@ func (r *SecretPatternsRule) scanHistory(ctx context.Context, runner git.Runner,
 		out = append(out, f...)
 	}
 	found, report, err := r.scanArchiveBlobs(ctx, runner, oci, readers, slices.Concat(refs...))
-	return append(out, found...), report, err
+	if err != nil {
+		return nil, archiveReport{}, err
+	}
+	sum := 0
+	for _, n := range skipped {
+		sum += n
+	}
+	report.notices = append(report.notices, r.yamlSkippedNotices(sum)...)
+	out = append(out, found...)
+
+	worktree, wtReport, err := r.scanStashWorktrees(ctx, runner, oci, readers, stashes)
+	if err != nil {
+		return nil, archiveReport{}, err
+	}
+	report.opened += wtReport.opened
+	report.notices = append(report.notices, wtReport.notices...)
+	return append(out, worktree...), report, nil
+}
+
+// scanStashWorktrees scans the working-tree changes of each stash entry made
+// with --include-untracked or --all. Such a stash commit has three parents,
+// and --remerge-diff shows nothing for a commit with more than two, so the
+// history patches leave out its unstaged edits. Its diff from the second
+// parent, the index commit, is those edits alone; the staged changes and the
+// untracked files are in the other parents, which the history scan reads.
+func (r *SecretPatternsRule) scanStashWorktrees(ctx context.Context, runner git.Runner, oci *ociProfileSink, readers int, stashes []string) ([]secrets.Finding, archiveReport, error) {
+	if len(stashes) == 0 {
+		return nil, archiveReport{}, nil
+	}
+	parents, err := scanCommand(ctx, runner, append([]string{"rev-list", "--no-walk", "--parents"}, stashes...)...)
+	if err != nil {
+		return nil, archiveReport{}, err
+	}
+	var out []secrets.Finding
+	var report archiveReport
+	for line := range strings.SplitSeq(parents, "\n") {
+		ids := strings.Fields(line)
+		if len(ids) < 4 {
+			continue
+		}
+		stash, index := ids[0], ids[2]
+		found, rep, err := r.scanDiff(ctx, runner, oci, readers,
+			append([]string{"diff", "-U0", "--no-color", index, stash}, archivePatchExclude...),
+			[]string{"diff", "--raw", "-z", "--no-abbrev", "--no-renames", index, stash})
+		if err != nil {
+			return nil, archiveReport{}, err
+		}
+		for i := range found {
+			if found[i].Commit == "" {
+				found[i].Commit = stash
+			}
+		}
+		out = append(out, found...)
+		report.opened += rep.opened
+		report.notices = append(report.notices, rep.notices...)
+	}
+	return out, report, nil
+}
+
+// stashCommits returns every entry of the stash list. --all reaches only the
+// newest one, through refs/stash; the older entries live in its reflog.
+func stashCommits(ctx context.Context, runner git.Runner) ([]string, error) {
+	_, _, err := runner.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/stash")
+	var exitErr *git.ExitError
+	if errors.As(err, &exitErr) && exitErr.Code == 1 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secret_patterns: built-in scan: %w", err)
+	}
+	out, err := scanCommand(ctx, runner, "reflog", "show", "--format=%H", "refs/stash")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
 }
 
 // archiveLimit bounds the archives the built-in scan opens. An archive over
@@ -790,8 +1175,13 @@ func archiveBatchArgs(ctx context.Context, runner git.Runner) ([]string, error) 
 // less for up to 0.6 GB more.
 const DefaultArchiveReaders = 2
 
-// archiveRef is an archive blob and the path it was committed at.
-type archiveRef struct{ blob, path string }
+// archiveRef is an archive blob and the path it was committed at. text marks
+// a blob that git calls binary and that is read only to scan it as UTF-16
+// text with a byte order mark.
+type archiveRef struct {
+	blob, path string
+	text       bool
+}
 
 // rawArchives returns the zip archives that a `git diff --raw -z` or
 // `git log --raw -z` listing adds or changes.
@@ -824,7 +1214,7 @@ func rawArchives(raw string) []archiveRef {
 		if status == 'D' || (mode != "100644" && mode != "100755") || strings.Trim(blob, "0") == "" {
 			continue
 		}
-		if secrets.IsZipArchive(p) {
+		if secrets.IsArchive(p) {
 			out = append(out, archiveRef{blob: blob, path: p})
 		}
 	}
@@ -917,13 +1307,22 @@ func (r *SecretPatternsRule) scanArchiveBlobs(ctx context.Context, runner git.Ru
 		if err != nil {
 			return nil, archiveReport{}, err
 		}
-		if r.limit().bytes < size {
-			for _, t := range b.targets {
+		var read []int
+		for _, t := range b.targets {
+			switch {
+			// A binary file is read only to look for UTF-16 text, and a
+			// larger one is not configuration. No notice: most are images.
+			case targets[t].text && size > BlobReaderMax:
+			case !targets[t].text && r.limit().bytes < size:
 				results[t].notice = r.tooLarge(targets[t].path, size)
+			default:
+				read = append(read, t)
 			}
+		}
+		if len(read) == 0 {
 			continue
 		}
-		keep = append(keep, b)
+		keep = append(keep, blobTargets{blob: b.blob, targets: read})
 		sizes = append(sizes, size)
 	}
 
@@ -983,6 +1382,10 @@ func (r *SecretPatternsRule) scanArchiveBlobs(ctx context.Context, runner git.Ru
 			scans.Go(func() {
 				defer func() { <-slots }()
 				for _, t := range b.targets {
+					if targets[t].text {
+						results[t] = r.scanUTF16Blob(targets[t].path, data[:size], oci, base+t)
+						continue
+					}
 					results[t] = r.scanArchiveBlob(targets[t].path, data[:size], oci, base+t)
 				}
 			})
@@ -1060,15 +1463,25 @@ func batchHeader(r interface{ ReadString(byte) (string, error) }, blob string) (
 	return size, nil
 }
 
+// scanUTF16Blob scans a blob that git calls binary when it is UTF-16 text.
+func (r *SecretPatternsRule) scanUTF16Blob(name string, data []byte, oci *ociProfileSink, slot int) archiveResult {
+	content, ok := secrets.DecodeUTF16(data)
+	if !ok {
+		return archiveResult{}
+	}
+	oci.scan(slot, content)
+	return archiveResult{findings: r.scanText(name, content)}
+}
+
 // scanArchiveBlob scans a blob committed at an archive path. The patches
 // leave out every archive path, so a text file at one that does not open as
 // a zip file is scanned as text here. A jar with a launch script in front
 // can pass git's text test and still opens as a zip file.
 func (r *SecretPatternsRule) scanArchiveBlob(name string, data []byte, oci *ociProfileSink, slot int) archiveResult {
-	if !secrets.LooksBinary(data) && !secrets.OpensAsZip(data) {
+	if !secrets.LooksBinary(data) && !secrets.OpensAsArchive(data) {
 		content := string(data)
 		oci.scan(slot, content)
-		return archiveResult{findings: r.ScanFile(name, content)}
+		return archiveResult{findings: r.scanText(name, content)}
 	}
 	return r.scanArchive(name, data, oci, slot)
 }
@@ -1087,7 +1500,7 @@ func (r *SecretPatternsRule) scanArchive(name string, data []byte, oci *ociProfi
 	}
 	var res archiveResult
 	limit := r.limit().zip
-	unread, err := secrets.WalkZip(data, limit, func(file, content string) {
+	unread, err := secrets.WalkArchive(name, data, limit, func(file, content string) {
 		res.findings = append(res.findings, r.ScanFile(name+secrets.ArchiveSeparator+file, content)...)
 		oci.scan(slot, content)
 	})
@@ -1098,7 +1511,7 @@ func (r *SecretPatternsRule) scanArchive(name string, data []byte, oci *ociProfi
 	res.opened = true
 	if unread > 0 {
 		res.notice = r.archiveInfoNotice(name, fmt.Sprintf("archive partly scanned: %d file(s) in it could not be read", unread),
-			fmt.Sprintf("a file larger than %d MiB once decompressed, a file past the first %d MiB that the archive decompresses to, a file compressed with a method other than store or deflate, or a corrupt file is not checked for secrets", mib(limit.EntryBytes), mib(limit.TotalBytes)))
+			fmt.Sprintf("a file larger than %d MiB once decompressed, a file past the first %d MiB that the archive decompresses to, a file compressed with a method other than store or deflate, a corrupt file, or an archive nested more than %d deep is not checked for secrets", mib(limit.EntryBytes), mib(limit.TotalBytes), secrets.MaxArchiveDepth))
 	}
 	return res
 }

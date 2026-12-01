@@ -321,7 +321,7 @@ func runAICommit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	findings, err := aicommit.ScanPayload(ctx, payload, aicommit.SecretGateOptions{
-		AllowKinds:  flags.allowSecretKinds,
+		AllowKinds:  slices.Concat(flags.allowSecretKinds, cfg.Secrets.DisableRules),
 		RunGitleaks: true,
 		RepoDir:     runner.Dir,
 	}, nil)

@@ -122,3 +122,66 @@ func TestYAMLPaths_AnchoredAndTaggedParents(t *testing.T) {
 		t.Errorf("findings at %v, want %v", got, want)
 	}
 }
+
+// servicePasswordDiffLines is servicePasswordLines for a patch scanned with
+// the post-images in blobs, and the ids that the scan asked for.
+func servicePasswordDiffLines(diff string, blobs map[string]string) (lines []int, asked []string) {
+	read := func(id string) (string, bool) {
+		asked = append(asked, id)
+		c, ok := blobs[id]
+		return c, ok
+	}
+	for _, f := range ScanDiffWithBlobs(diff, read) {
+		if f.Kind == "gk-service-password" {
+			lines = append(lines, f.FileLine)
+		}
+	}
+	return lines, asked
+}
+
+// A hunk of a patch starts at its first changed line, so the parent keys of
+// a password added under an existing block are above it. The scan reads the
+// post-image to find them and reports only the lines the patch adds.
+func TestScanDiffWithBlobs_ParentKeysAboveTheHunk(t *testing.T) {
+	pw := "Zk" + "8q" + "Lm2x"
+	post := "spring:\n" + //  1
+		"  datasource:\n" + //  2
+		"    url: jdbc:mysql://db:3306/app\n" + //  3
+		"    password: " + pw + "\n" + //  4
+		"servers:\n" + //  5
+		"  - name: main\n" + //  6
+		"    ldap:\n" + //  7
+		"      bind:\n" + //  8
+		"        password: " + pw + "\n" + //  9
+		"other:\n" + // 10
+		"  password: " + pw + "\n" // 11
+	head := "diff --git a/application.yml b/application.yml\nindex 1111111..abc1234 100644\n--- a/application.yml\n+++ b/application.yml\n"
+	cases := map[string]struct {
+		diff  string
+		lines []int
+		asked bool
+	}{
+		"one line added, -U0":     {head + "@@ -3,0 +4 @@\n+    password: " + pw + "\n", []int{4}, true},
+		"one line added, -U3":     {head + "@@ -1,3 +1,4 @@\n spring:\n   datasource:\n     url: jdbc:mysql://db:3306/app\n+    password: " + pw + "\n", []int{4}, true},
+		"two levels up in a list": {head + "@@ -8,0 +9 @@\n+        password: " + pw + "\n", []int{9}, true},
+		"two hunks":               {head + "@@ -3,0 +4 @@\n+    password: " + pw + "\n@@ -10,0 +11 @@\n+  password: " + pw + "\n", []int{4}, true},
+		"new file":                {"diff --git a/application.yml b/application.yml\nnew file mode 100644\nindex 0000000..abc1234\n--- /dev/null\n+++ b/application.yml\n@@ -0,0 +1,2 @@\n+db:\n+  password: " + pw + "\n", []int{2}, false},
+		"deleted file":            {"diff --git a/application.yml b/application.yml\ndeleted file mode 100644\nindex abc1234..0000000\n--- a/application.yml\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-db:\n-  password: " + pw + "\n", nil, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			lines, asked := servicePasswordDiffLines(c.diff, map[string]string{"abc1234": post})
+			if !slices.Equal(lines, c.lines) {
+				t.Errorf("findings at lines %v, want %v", lines, c.lines)
+			}
+			if (len(asked) > 0) != c.asked || c.asked && asked[0] != "abc1234" {
+				t.Errorf("blobs asked for = %v, want a read: %v", asked, c.asked)
+			}
+		})
+	}
+	t.Run("blob not available", func(t *testing.T) {
+		if lines, _ := servicePasswordDiffLines(head+"@@ -3,0 +4 @@\n+    password: "+pw+"\n", nil); len(lines) != 0 {
+			t.Errorf("findings at lines %v, want none from the hunk alone", lines)
+		}
+	})
+}

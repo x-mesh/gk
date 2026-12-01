@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // Config holds the full resolved configuration for gk.
 type Config struct {
 	BaseBranch string          `mapstructure:"base_branch" yaml:"base_branch"`
@@ -10,6 +12,7 @@ type Config struct {
 	Branch     BranchConfig    `mapstructure:"branch"      yaml:"branch"`
 	Commit     CommitConfig    `mapstructure:"commit"      yaml:"commit"`
 	Push       PushConfig      `mapstructure:"push"        yaml:"push"`
+	Secrets    SecretsConfig   `mapstructure:"secrets"     yaml:"secrets"`
 	Pull       PullConfig      `mapstructure:"pull"        yaml:"pull"`
 	Forget     ForgetConfig    `mapstructure:"forget"      yaml:"forget"`
 	Sync       SyncConfig      `mapstructure:"sync"        yaml:"sync"`
@@ -532,6 +535,29 @@ type PushConfig struct {
 	ScanContext bool `mapstructure:"scan_context" yaml:"scan_context"`
 }
 
+// SecretsConfig tunes the secret scan of gk guard check, gk push, gk ship,
+// and the AI commit gate.
+type SecretsConfig struct {
+	// DisableRules lists rule IDs, such as gk-generic-password, whose
+	// findings every scan drops. A typo leaves the rule on, so it cannot
+	// hide findings by mistake.
+	DisableRules []string `mapstructure:"disable_rules" yaml:"disable_rules"`
+	// ScanBesideGitleaks makes gk guard check also scan with the gk rules
+	// and open archives when a repo's gitleaks config makes the gitleaks
+	// binary run. Defaults sets it to true.
+	ScanBesideGitleaks bool `mapstructure:"scan_beside_gitleaks" yaml:"scan_beside_gitleaks"`
+}
+
+// Disabled reports whether DisableRules lists the rule id.
+func (s SecretsConfig) Disabled(id string) bool {
+	for _, r := range s.DisableRules {
+		if strings.TrimSpace(r) == id {
+			return true
+		}
+	}
+	return false
+}
+
 // ForgetConfig controls gk forget behaviour.
 // Engine selects the history-rewrite implementation: "native" (default,
 // gk's built-in fast-export→filter→fast-import pipeline, no external
@@ -927,6 +953,7 @@ func Defaults() Config {
 			ScopeRequired:    false,
 			MaxSubjectLength: 72,
 		},
+		Secrets: SecretsConfig{ScanBesideGitleaks: true},
 		Push: PushConfig{
 			Protected:      []string{"main", "master"},
 			SecretPatterns: nil, // user-added; built-ins live in internal/secrets

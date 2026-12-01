@@ -530,7 +530,7 @@ func TestSecretPatternsRule_DefaultScansTrackedFiles(t *testing.T) {
 	if strings.Join(order, ",") != "cfg/app.env,cert.p12,z.txt" {
 		t.Errorf("finding order = %v, want ls-files order", order)
 	}
-	if !strings.Contains(v[0].Message, "scanned tracked files") {
+	if !strings.Contains(v[0].Message, "scanned tracked and untracked files") {
 		t.Errorf("notice = %q", v[0].Message)
 	}
 }

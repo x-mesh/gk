@@ -75,6 +75,8 @@ The global --json flag with --dry-run emits the whole plan as JSON for tooling.`
 }
 
 type shipFlags struct {
+	// scan is the config of the secret scan before the push.
+	scan          pushScanOptions
 	version       string
 	bump          string
 	mode          shipMode
@@ -189,6 +191,11 @@ func runShip(cmd *cobra.Command, args []string) error {
 
 func readShipFlags(cmd *cobra.Command, args []string, cfg *config.Config) (shipFlags, error) {
 	f := shipFlags{mode: shipModeInteractive}
+	scan, err := pushScanOptionsFrom(cfg)
+	if err != nil {
+		return f, fmt.Errorf("ship: secret scan: %w", err)
+	}
+	f.scan = scan
 	f.version, _ = cmd.Flags().GetString("version")
 	f.noRelease, _ = cmd.Flags().GetBool("no-release")
 	f.push, _ = cmd.Flags().GetBool("push")
@@ -960,10 +967,11 @@ func confirmShip(deps shipDeps, plan shipPlan, flags shipFlags) error {
 func runShipPush(ctx context.Context, r git.Runner, out, errOut io.Writer, plan shipPlan, flags shipFlags) error {
 	if !flags.noVerify {
 		cmp := resolveScanCmp(ctx, r, plan.Remote, plan.Branch, plan.Base)
-		findings, err := scanCommitsToPush(ctx, r, plan.Remote, cmp)
+		findings, dropped, err := scanCommitsToPushWith(ctx, r, plan.Remote, cmp, flags.scan)
 		if err != nil {
 			return fmt.Errorf("ship: secret scan: %w", err)
 		}
+		disabledScanNote(errOut, dropped)
 		if len(findings) > 0 {
 			renderScanFindings(errOut, findings, flags.scanContext)
 			return fmt.Errorf("ship: aborting push due to %d secret finding(s); use --no-verify to override", len(findings))

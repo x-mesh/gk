@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,7 +14,9 @@ import (
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/easy"
 	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/policy/rules"
 	"github.com/x-mesh/gk/internal/secrets"
+	"github.com/x-mesh/gk/internal/secrets/gitleaksrules"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -132,10 +135,15 @@ func runPush(cmd *cobra.Command, args []string) error {
 	if !skipScan {
 		base := resolveBaseForStatus(ctx, runner, client, cfg).Resolved
 		cmp := resolveScanCmp(ctx, runner, remote, branch, base)
-		findings, err := scanCommitsToPush(ctx, runner, remote, cmp)
+		opts, err := pushScanOptionsFrom(cfg)
 		if err != nil {
 			return fmt.Errorf("secret scan: %w", err)
 		}
+		findings, dropped, err := scanCommitsToPushWith(ctx, runner, remote, cmp, opts)
+		if err != nil {
+			return fmt.Errorf("secret scan: %w", err)
+		}
+		disabledScanNote(cmd.ErrOrStderr(), dropped)
 		Dbg("push: secret-scan — %d finding(s)", len(findings))
 		if len(findings) > 0 {
 			renderScanFindings(cmd.ErrOrStderr(), findings, showScanContext)
@@ -368,6 +376,71 @@ func resolveScanCmp(ctx context.Context, r git.Runner, remote, branch, base stri
 // Without these filters every fixture cleanup commit becomes a ship
 // blocker, which we hit immediately after tightening the privacy gate.
 func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([]secrets.Finding, error) {
+	findings, _, err := scanCommitsToPushWith(ctx, r, remote, cmp, pushScanOptions{})
+	return findings, err
+}
+
+// pushScanOptions are the config of the push and ship secret scan.
+type pushScanOptions struct {
+	// disabled reports whether secrets.disable_rules turns a rule off.
+	disabled func(id string) bool
+	// extra are the compiled push.secret_patterns, applied to added lines.
+	extra []*regexp.Regexp
+}
+
+// pushScanOptionsFrom reads the scan config. A push.secret_patterns entry
+// that does not compile stops the push: a pattern the user relies on must
+// not be dropped without a word.
+func pushScanOptionsFrom(cfg *config.Config) (pushScanOptions, error) {
+	var o pushScanOptions
+	if cfg == nil {
+		return o, nil
+	}
+	if len(cfg.Secrets.DisableRules) > 0 {
+		o.disabled = cfg.Secrets.Disabled
+	}
+	compiled, bad := secrets.CompilePatterns(cfg.Push.SecretPatterns)
+	if len(bad) > 0 {
+		return o, fmt.Errorf("push.secret_patterns: %q is not a valid regular expression", bad[0])
+	}
+	o.extra = compiled
+	return o, nil
+}
+
+// scanCommitsToPushWith is scanCommitsToPush with the scan config. It also
+// returns how many findings secrets.disable_rules dropped.
+func scanCommitsToPushWith(ctx context.Context, r git.Runner, remote, cmp string, opts pushScanOptions) ([]secrets.Finding, int, error) {
+	blobs := rules.NewBlobReader(ctx, r)
+	findings, err := scanPushRange(ctx, r, remote, cmp, blobs, opts)
+	if err == nil {
+		err = blobs.Err()
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if opts.disabled == nil {
+		return findings, 0, nil
+	}
+	kept := findings[:0]
+	for _, f := range findings {
+		if !opts.disabled(f.Kind) {
+			kept = append(kept, f)
+		}
+	}
+	return kept, len(findings) - len(kept), nil
+}
+
+// disabledScanNote tells that secrets.disable_rules dropped findings, so a
+// push that passes does not read as clean.
+func disabledScanNote(w io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(w, "note: %d secret finding(s) of rules that secrets.disable_rules turns off were not reported\n", n)
+	}
+}
+
+// scanPushRange is scanCommitsToPush with the reader of the YAML files whose
+// parent keys sit above a hunk.
+func scanPushRange(ctx context.Context, r git.Runner, remote, cmp string, blobs *rules.BlobReader, opts pushScanOptions) ([]secrets.Finding, error) {
 	if cmp == "" {
 		// Unborn HEAD (a brand-new repo before its first commit): there is
 		// nothing published to scan, and `git log HEAD` would fail with
@@ -385,7 +458,7 @@ func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([
 		if err != nil {
 			return nil, err
 		}
-		return scanDiffAdditions(string(stdout)), nil
+		return scanDiffAdditionsWith(string(stdout), blobs.Read, opts.extra), nil
 	}
 
 	// Pass A — net 3-dot diff: what HEAD adds over its merge-base with cmp,
@@ -396,7 +469,7 @@ func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([
 	if err != nil {
 		return nil, err
 	}
-	findings := scanDiffAdditions(string(netOut))
+	findings := scanDiffAdditionsWith(string(netOut), blobs.Read, opts.extra)
 
 	// Pass B — per-commit patches that are not reachable from any tracking ref
 	// for the target remote. Comparing only cmp..HEAD is too broad: a commit
@@ -410,7 +483,7 @@ func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([
 	if err != nil {
 		return nil, err
 	}
-	return mergeScanFindings(findings, scanDiffAdditions(string(histOut))), nil
+	return mergeScanFindings(findings, scanDiffAdditionsWith(string(histOut), blobs.Read, opts.extra)), nil
 }
 
 // pushScanExclude leaves the archives out of the patches of the push scan.
@@ -419,7 +492,7 @@ func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([
 // On a history with many committed jars that was most of the scan time.
 var pushScanExclude = func() []string {
 	args := []string{"--"}
-	for _, ext := range secrets.ZipArchiveExts {
+	for _, ext := range secrets.ArchiveExts {
 		args = append(args, ":(top,exclude,glob,icase)**/*"+ext)
 	}
 	return args
@@ -462,122 +535,101 @@ func mergeScanFindings(primary, extra []secrets.Finding) []secrets.Finding {
 	return out
 }
 
-// scanDiffAdditions parses a unified diff (e.g. `git log -p` output) and
-// runs secrets.Scan over the added content of each file, after dropping
-// test files. Returns findings whose Line refers to the relevant blob
-// position so existing renderers keep working.
+// scanDiffAdditions scans the added lines of a unified diff (`git diff` or
+// `git log -p` output) with the embedded ruleset that `gk guard check` uses,
+// and drops the findings in test files.
 //
-// FileLine is corrected from the diff's hunk headers: secrets.Scan derives a
-// file-relative line by counting blob rows after a PayloadFileHeader, but a
-// diff only carries the changed slice of a file, so that count is the offset
-// within the diff — not the line in the post-image file. We track each hunk's
-// `@@ … +newStart,… @@` and overwrite FileLine with the true post-image line,
-// so output reads e.g. "src/foo.rs:218" instead of a meaningless diff offset.
-func scanDiffAdditions(diff string) []secrets.Finding {
-	var b strings.Builder
-	currentFile := ""
-	skip := false
-	// fileLineOf maps a 1-based blob line (what secrets.Scan reports as
-	// Finding.Line) to the real post-image file line, for added ('+') rows.
-	fileLineOf := map[int]int{}
-	blobLine := 0 // 1-based line of the blob handed to secrets.Scan
-	newLine := 0  // next post-image file line, from the active @@ hunk (0 = none)
-	write := func(s string) {
-		b.WriteString(s)
-		b.WriteString("\n")
-		blobLine++
-	}
-	// Verbose-context capture: for each scanned ('+') blob line, remember the
-	// source line itself plus the displayable line immediately above/below it
-	// in the post-image. "Displayable" = added or context rows; removals are
-	// skipped (absent from the post-image) and hunk/file boundaries reset the
-	// window so context never crosses a gap.
-	lineText := map[int]string{}
-	ctxBefore := map[int]string{}
-	ctxAfter := map[int]string{}
-	prevDisp := ""         // last displayed source line in the current hunk
-	var pendingAfter []int // added blob lines still awaiting their following line
-	resetCtx := func() { prevDisp = ""; pendingAfter = pendingAfter[:0] }
-	display := func(text string, addedBlob int) {
-		for _, bl := range pendingAfter {
-			ctxAfter[bl] = text
-		}
-		pendingAfter = pendingAfter[:0]
-		if addedBlob > 0 {
-			lineText[addedBlob] = text
-			ctxBefore[addedBlob] = prevDisp
-			pendingAfter = append(pendingAfter, addedBlob)
-		}
-		prevDisp = text
-	}
-	for _, line := range strings.Split(diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			// "diff --git a/path b/path" — extract the b/ path.
-			if idx := strings.Index(line, " b/"); idx > 0 {
-				currentFile = line[idx+len(" b/"):]
-			} else {
-				currentFile = ""
-			}
-			skip = isTestFile(currentFile)
-			newLine = 0
-			resetCtx()
-			write(secrets.PayloadFileHeader(currentFile))
-		case strings.HasPrefix(line, "@@ "):
-			// "@@ -a,b +c,d @@" — c is the first post-image line of the hunk.
-			newLine = parseHunkNewStart(line)
-			resetCtx()
-			write("")
-		case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "),
-			strings.HasPrefix(line, "index "),
-			strings.HasPrefix(line, "new file mode"), strings.HasPrefix(line, "deleted file mode"),
-			strings.HasPrefix(line, "similarity index"), strings.HasPrefix(line, "rename "),
-			strings.HasPrefix(line, "Binary files"):
-			// Diff metadata — skip but keep blob in step.
-			write("")
-		case strings.HasPrefix(line, "+"):
-			text := strings.TrimPrefix(line, "+")
-			if skip {
-				write("")
-			} else {
-				write(text)
-				if newLine > 0 {
-					fileLineOf[blobLine] = newLine
-				}
-				display(text, blobLine)
-			}
-			if newLine > 0 {
-				newLine++ // an added line advances the post-image counter
-			}
-		case strings.HasPrefix(line, "-"):
-			// Removal: present in the pre-image only; the secret is not new
-			// content and does not advance the post-image counter.
-			write("")
-		default:
-			// Context lines (" ...") advance the post-image counter but are
-			// never scanned; commit-log headers and blank separators carry no
-			// leading space and collapse to empty rows. Blob line numbers
-			// still line up with `git log -p` output (handy for debugging).
-			write("")
-			if newLine > 0 && strings.HasPrefix(line, " ") {
-				display(strings.TrimPrefix(line, " "), 0)
-				newLine++
-			}
+// Each finding also gets its line and the post-image lines above and below
+// it, masked, for verbose output. A neighbor is shown only when the diff
+// holds it as an added or unchanged line; a removed line is not in the
+// post-image.
+func scanDiffAdditions(diff string) []secrets.Finding { return scanDiffAdditionsWith(diff, nil, nil) }
+
+// scanDiffAdditionsWith is scanDiffAdditions that reads the post-image of a
+// YAML file through blob to find the parent keys above a hunk, and that also
+// applies the user's push.secret_patterns to the added lines.
+func scanDiffAdditionsWith(diff string, blob gitleaksrules.BlobFunc, extra []*regexp.Regexp) []secrets.Finding {
+	var findings []secrets.Finding
+	for _, f := range gitleaksrules.ScanDiffWithBlobs(diff, blob) {
+		if !isTestFile(f.File) {
+			findings = append(findings, f)
 		}
 	}
-	findings := secrets.Scan(b.String(), nil)
-	for i := range findings {
-		bl := findings[i].Line
-		if fl, ok := fileLineOf[bl]; ok {
-			findings[i].FileLine = fl
+	findings = append(findings, customFindings(diff, extra)...)
+	if len(findings) == 0 {
+		return nil
+	}
+
+	type pos struct {
+		commit, path string
+		line         int
+	}
+	// Only the lines around a finding are kept: the diff of a first push can
+	// hold the whole history.
+	text := map[pos]string{}
+	for _, f := range findings {
+		for d := -1; d <= 1; d++ {
+			text[pos{f.Commit, f.File, f.FileLine + d}] = ""
 		}
-		if t, ok := lineText[bl]; ok {
-			findings[i].LineText = secrets.MaskLine(t)
-			findings[i].ContextBefore = secrets.MaskLine(ctxBefore[bl])
-			findings[i].ContextAfter = secrets.MaskLine(ctxAfter[bl])
+	}
+	found := map[pos]bool{}
+	gitleaksrules.WalkDiff(diff, func(l gitleaksrules.DiffLine) {
+		if l.Op != gitleaksrules.DiffAdded && l.Op != gitleaksrules.DiffContext {
+			return
+		}
+		p := pos{l.Commit, l.Path, l.Line}
+		if _, ok := text[p]; ok {
+			text[p] = l.Text
+			found[p] = true
+		}
+	})
+	for i, f := range findings {
+		p := pos{f.Commit, f.File, f.FileLine}
+		if !found[p] {
+			continue
+		}
+		before, after := pos{p.commit, p.path, p.line - 1}, pos{p.commit, p.path, p.line + 1}
+		masked := gitleaksrules.MaskLines(f.File, []string{text[before], text[p], text[after]})
+		findings[i].LineText = secrets.MaskLine(masked[1])
+		if found[before] {
+			findings[i].ContextBefore = secrets.MaskLine(masked[0])
+		}
+		if found[after] {
+			findings[i].ContextAfter = secrets.MaskLine(masked[2])
 		}
 	}
 	return findings
+}
+
+// customFindings applies the push.secret_patterns regexes to the added
+// lines outside test files. A finding's kind is custom- and the start of its
+// pattern, as the push scan named it before.
+func customFindings(diff string, extra []*regexp.Regexp) []secrets.Finding {
+	if len(extra) == 0 {
+		return nil
+	}
+	var out []secrets.Finding
+	gitleaksrules.WalkDiff(diff, func(l gitleaksrules.DiffLine) {
+		if l.Op != gitleaksrules.DiffAdded || isTestFile(l.Path) {
+			return
+		}
+		for _, re := range extra {
+			sm := re.FindStringSubmatch(l.Text)
+			if sm == nil {
+				continue
+			}
+			label := re.String()
+			if len(label) > 12 {
+				label = label[:12]
+			}
+			v := secrets.NewSecret(secrets.SecretValue(sm))
+			out = append(out, secrets.Finding{
+				Kind: "custom-" + strings.TrimSpace(label), File: strings.Clone(l.Path), FileLine: l.Line, Line: l.Line,
+				Commit: strings.Clone(l.Commit), Sample: v.String(), Secret: v,
+			})
+		}
+	})
+	return out
 }
 
 // renderScanFindings prints the "potential secrets detected" block shared by
@@ -598,23 +650,4 @@ func renderScanFindings(w io.Writer, findings []secrets.Finding, verbose bool) {
 			}
 		}
 	}
-}
-
-// parseHunkNewStart extracts c from a "@@ -a,b +c,d @@" hunk header — the
-// 1-based first line of the hunk in the post-image (new) file. Returns 0 on a
-// malformed header, leaving the file-line mapping untouched for that hunk.
-func parseHunkNewStart(line string) int {
-	plus := strings.Index(line, "+")
-	if plus < 0 {
-		return 0
-	}
-	rest := line[plus+1:]
-	if end := strings.IndexAny(rest, ", @"); end >= 0 {
-		rest = rest[:end]
-	}
-	n, err := strconv.Atoi(rest)
-	if err != nil {
-		return 0
-	}
-	return n
 }

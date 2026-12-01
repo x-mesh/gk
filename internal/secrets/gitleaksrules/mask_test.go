@@ -113,7 +113,7 @@ func TestMaskLines_LongNamesAndDigestsAreNotBlobs(t *testing.T) {
 // The Terraform password rule runs only on a .tf or .hcl path, and its value
 // is too plain for the generic rule.
 func TestMaskLines_PathScopedRuleNeedsThePath(t *testing.T) {
-	line := `administrator_login_password = "` + "hunter2pass" + `"`
+	line := `password = "` + "hunter2pass" + `"`
 	if got := MaskLines("main.tf", []string{line})[0]; strings.Contains(got, "hunter2pass") {
 		t.Fatalf("the password is still in the line: %q", got)
 	}

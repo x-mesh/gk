@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,6 +138,36 @@ func TestScanPayloadDefaultScansPayloadOnly(t *testing.T) {
 	f := fromRuleset[0]
 	if f.Kind != "github-pat" || f.File != "cfg/app.env" || f.Line != 3 {
 		t.Errorf("finding = %+v, want github-pat at cfg/app.env:3", f)
+	}
+}
+
+// The gate scans with the gk password rules too, so an AI commit stops on
+// the password forms that `gk guard check` reports, and not on a
+// placeholder or a reference.
+func TestScanPayloadGKPasswordRules(t *testing.T) {
+	pw := "Summer" + "2026aa"
+	for _, c := range []struct {
+		path, line, kind string
+	}{
+		{"app.env", "DATABASE_URL=postgres://app:" + pw + "@db.internal/app", "gk-url-credential"},
+		{"deploy.sh", "PGPASSWORD=" + pw + " psql -h db app", "gk-cli-password"},
+		{"app.yml", "password: " + pw, "gk-generic-password"},
+		{"app.properties", "kafka.sasl.password=" + pw, "gk-service-password"},
+		{"app.yml", "password: changeme", ""},
+		{"app.env", "DATABASE_URL=postgres://app:${DB_PASSWORD}@db/app", ""},
+	} {
+		payload := secrets.PayloadFileHeader(c.path) + "\n" + c.line + "\n"
+		got, err := ScanPayload(context.Background(), payload, SecretGateOptions{RunGitleaks: true}, nil)
+		if err != nil {
+			t.Fatalf("ScanPayload: %v", err)
+		}
+		var kinds []string
+		for _, f := range got {
+			kinds = append(kinds, f.Kind)
+		}
+		if c.kind == "" && len(got) != 0 || c.kind != "" && !slices.Contains(kinds, c.kind) {
+			t.Errorf("%s: %q: findings %v, want %q", c.path, c.line, kinds, c.kind)
+		}
 	}
 }
 

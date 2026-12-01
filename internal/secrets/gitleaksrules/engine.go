@@ -211,15 +211,72 @@ func compile(rs ruleset) *engine {
 	return e
 }
 
+var (
+	gkOnlyOnce sync.Once
+	gkOnly     *engine
+)
+
+// getGKOnly compiles an engine that holds only the rules gk adds, with the
+// gitleaks global allowlist.
+func getGKOnly() *engine {
+	gkOnlyOnce.Do(func() {
+		var rs ruleset
+		if err := json.Unmarshal(rulesJSON, &rs); err != nil {
+			panic("gitleaksrules: corrupt embedded rules.json: " + err.Error())
+		}
+		rs.Rules = gkRules
+		gkOnly = compile(rs)
+		gkOnly.gkRules = len(gkRules)
+	})
+	return gkOnly
+}
+
 // ScanDiff scans the added lines of a unified diff (`git diff` or
 // `git log -p` output) and returns one finding per matched secret.
 func ScanDiff(diff string) []secrets.Finding { return get().scanDiff(diff) }
 
+// BlobFunc returns the content of a blob by the id that a diff's index line
+// names, and false when the content is not available.
+type BlobFunc = func(id string) (string, bool)
+
+// ScanDiffWithBlobs is ScanDiff that also reads, through blob, the
+// post-image of a YAML file whose changed lines may sit under parent keys
+// above the hunk. The gk rules then see the whole key path of an added line,
+// such as spring.datasource.password, as they do when a whole file is
+// scanned. A nil blob, or one that returns false, leaves the hunk alone.
+func ScanDiffWithBlobs(diff string, blob BlobFunc) []secrets.Finding {
+	return get().scanFilesWithBlobs(parseDiff(diff), blob)
+}
+
+// ScanDiffGKWithBlobs is ScanDiffWithBlobs with only the rules that gk adds.
+func ScanDiffGKWithBlobs(diff string, blob BlobFunc) []secrets.Finding {
+	return getGKOnly().scanFilesWithBlobs(parseDiff(diff), blob)
+}
+
+// ScanDiffGK is ScanDiff with only the rules that gk adds to the gitleaks
+// ruleset. It is for a scan that runs next to the gitleaks binary, which
+// applies the gitleaks rules itself.
+func ScanDiffGK(diff string) []secrets.Finding { return getGKOnly().scanDiff(diff) }
+
+// ScanFileGK is ScanFile with only the rules that gk adds; see ScanDiffGK.
+func ScanFileGK(path, content string) []secrets.Finding {
+	return getGKOnly().scanFiles([]fileDiff{wholeFile(path, content)})
+}
+
 func (e *engine) scanDiff(diff string) []secrets.Finding { return e.scanFiles(parseDiff(diff)) }
+
+func (e *engine) scanFiles(files []fileDiff) []secrets.Finding {
+	return e.scanFilesWithBlobs(files, nil)
+}
 
 // ScanFile scans the whole content of one file, the unit gitleaks scans in
 // dir mode. FileLine counts from the first line of content.
 func ScanFile(path, content string) []secrets.Finding {
+	return get().scanFiles([]fileDiff{wholeFile(path, content)})
+}
+
+// wholeFile makes the whole content of a file one hunk.
+func wholeFile(path, content string) fileDiff {
 	h := hunk{lines: strings.Split(strings.TrimSuffix(content, "\n"), "\n")}
 	h.numbers = make([]int, len(h.lines))
 	for i := range h.numbers {
@@ -227,7 +284,7 @@ func ScanFile(path, content string) []secrets.Finding {
 	}
 	h.joined = strings.Join(h.lines, "\n")
 	h.lower = strings.ToLower(h.joined)
-	return get().scanFiles([]fileDiff{{path: path, hunks: []hunk{h}}})
+	return fileDiff{path: path, hunks: []hunk{h}}
 }
 
 // splitBytes is the scanned size above which one file is spread over several
@@ -266,8 +323,9 @@ type hit struct {
 // 137 MB history diff).
 const decodedLag = 16
 
-// scanFiles scans files concurrently and returns findings in file order, so
-// a report is identical between runs.
+// scanFilesWithBlobs scans files concurrently and returns findings in file
+// order, so a report is identical between runs. blob is passed to
+// withYAMLPaths.
 //
 // Each file queues its decode unit ahead of its raw units, and its decoded
 // units decodedLag worker counts of units after its raw units. A worker
@@ -275,7 +333,7 @@ const decodedLag = 16
 // when each split unit waited for its file's decoding, the idle workers added
 // a third to the wall time. The last decoded unit of a file frees its decoded
 // passes, so only the files inside that lag hold decoded copies at once.
-func (e *engine) scanFiles(files []fileDiff) []secrets.Finding {
+func (e *engine) scanFilesWithBlobs(files []fileDiff, blob BlobFunc) []secrets.Finding {
 	workers := runtime.GOMAXPROCS(0)
 	type heldUnits struct {
 		releaseAt int // queue length at which the units join the queue
@@ -368,7 +426,7 @@ func (e *engine) scanFiles(files []fileDiff) []secrets.Finding {
 		// pathSkipped runs the global path regexes, so the cheap test of
 		// the extension goes first.
 		if isYAML(files[i].path) && !e.pathSkipped(files[i].path) {
-			hs = e.withYAMLPaths(files[i], hs)
+			hs = e.withYAMLPaths(files[i], hs, blob)
 		}
 		out = append(out, dropShadowedGeneric(hs)...)
 	}
@@ -381,20 +439,26 @@ func (e *engine) scanFile(f fileDiff) []secrets.Finding {
 	}
 	hs := e.scanRaw(f, e.rules, e.rawPasses(f))
 	hs = append(hs, e.scanDecoded(f, e.rules, e.decodedPasses(f))...)
-	return dropShadowedGeneric(e.withYAMLPaths(f, hs))
+	return dropShadowedGeneric(e.withYAMLPaths(f, hs, nil))
 }
+
+// PathSkipped reports whether the global path allowlist of the ruleset
+// skips the file at p, as it skips images, fonts, and lock files.
+func PathSkipped(p string) bool { return get().pathSkipped(p) }
 
 // pathSkipped reports whether the global allowlist skips the file at p. For
 // a file inside an archive (app.zip!node_modules/x.js) gitleaks also matches
 // the path inside the archive on its own, so a pattern anchored at the start
-// of a path, such as (?:^|/)node_modules/, applies there too.
+// of a path, such as (?:^|/)node_modules/, applies there too. In an archive
+// inside an archive (app.ear!web.war!WEB-INF/x) each inner path is matched.
 func (e *engine) pathSkipped(p string) bool {
 	if p == "" || matchAny(e.globalPaths, p) {
 		return true
 	}
 	for i := 0; i < len(p); i++ {
-		if strings.HasPrefix(p[i:], secrets.ArchiveSeparator) && secrets.IsZipArchive(p[:i]) {
-			return matchAny(e.globalPaths, p[i+len(secrets.ArchiveSeparator):])
+		if strings.HasPrefix(p[i:], secrets.ArchiveSeparator) && secrets.IsArchive(p[:i]) &&
+			matchAny(e.globalPaths, p[i+len(secrets.ArchiveSeparator):]) {
+			return true
 		}
 	}
 	return false
@@ -649,21 +713,33 @@ const (
 // on the same line and its secret contains the generic secret. This follows
 // filter() in gitleaks v8.30.1 detect/utils.go; a specific match of another
 // secret on the line does not hide the generic one.
+//
+// A generic rule that gk adds is also dropped when a gitleaks generic rule
+// holds its secret, so a line is not reported twice for one value.
 func dropShadowedGeneric(hs []hit) []secrets.Finding {
 	specific := map[int][]hit{}
+	notGK := map[int][]hit{}
 	for _, h := range hs {
 		if !isGeneric(h.Kind) {
 			specific[h.FileLine] = append(specific[h.FileLine], h)
 		}
+		if !isGKGeneric(h.Kind) {
+			notGK[h.FileLine] = append(notGK[h.FileLine], h)
+		}
 	}
 	out := make([]secrets.Finding, 0, len(hs))
 	for _, h := range hs {
-		if !isGeneric(h.Kind) || !shadowed(h, specific[h.FileLine]) {
+		switch {
+		case isGKGeneric(h.Kind) && shadowed(h, notGK[h.FileLine]):
+		case isGeneric(h.Kind) && shadowed(h, specific[h.FileLine]):
+		default:
 			out = append(out, h.Finding)
 		}
 	}
 	return out
 }
+
+func isGKGeneric(id string) bool { return strings.HasPrefix(id, "gk-generic") }
 
 // shadowed reports whether a specific hit on the generic hit's line holds
 // the generic secret.
@@ -881,7 +957,9 @@ func maskSecret(s string) string {
 type fileDiff struct {
 	path   string
 	commit string
-	hunks  []hunk
+	// blob is the post-image blob id from the diff's index line, or "".
+	blob  string
+	hunks []hunk
 }
 
 // hunk holds the added lines of one @@ hunk. gitleaks scans the same unit:
@@ -918,61 +996,169 @@ func (h hunk) fileLine(i int) int {
 	return h.numbers[i]
 }
 
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+
+// DiffOp says what a DiffLine reports.
+type DiffOp uint8
+
+const (
+	// DiffFile starts the section of one file. Path and Commit are set. It
+	// comes once per "diff --git" header, also for a file with no hunk.
+	DiffFile DiffOp = iota
+	// DiffHunk starts a hunk. Line is the first post-image line of the hunk.
+	DiffHunk
+	// DiffAdded is an added line, at post-image line Line.
+	DiffAdded
+	// DiffContext is an unchanged line, at post-image line Line.
+	DiffContext
+	// DiffRemoved is a removed line. Line is the post-image line it precedes.
+	DiffRemoved
+)
+
+// DiffLine is one event of WalkDiff. Path and Commit are those of the file
+// section that the event belongs to. Text is the line without its +, -, or
+// space prefix. Blob, set on DiffFile, is the post-image blob id that the
+// section's index line names, abbreviated as git printed it, or "" when the
+// section has no index line. Path, Commit, Blob, and Text share memory with
+// the diff.
+type DiffLine struct {
+	Op     DiffOp
+	Path   string
+	Commit string
+	Blob   string
+	Line   int
+	Text   string
+}
+
+// WalkDiff calls fn for each file section, hunk, and hunk line of a unified
+// diff (`git diff` or `git log -p` output). Path is the post-image path, ""
+// for a deleted file.
+//
+// A hunk ends after the number of lines that its header gives, so an added
+// line such as "++ /dev/null" or "+commit x" is a line of the hunk and not a
+// header. A line that cannot belong to a hunk ("diff --git …", "commit …")
+// still ends it early, so a truncated diff loses only the rest of that hunk.
+// An empty line inside a hunk is an unchanged empty line, as git writes it
+// with diff.suppressBlankEmpty.
+func WalkDiff(diff string, fn func(DiffLine)) {
+	var (
+		path, commit, blob string
+		inFile, announced  bool
+		oldLeft, newLeft   int
+		newLine            int
+	)
+	announce := func() {
+		if inFile && !announced {
+			fn(DiffLine{Op: DiffFile, Path: path, Commit: commit, Blob: blob})
+			announced = true
+		}
+	}
+	for line := range strings.SplitSeq(diff, "\n") {
+		if oldLeft > 0 || newLeft > 0 {
+			switch {
+			case line == "" || line[0] == ' ':
+				fn(DiffLine{Op: DiffContext, Path: path, Commit: commit, Line: newLine, Text: strings.TrimPrefix(line, " ")})
+				newLine++
+				oldLeft--
+				newLeft--
+				continue
+			case line[0] == '+':
+				fn(DiffLine{Op: DiffAdded, Path: path, Commit: commit, Line: newLine, Text: line[1:]})
+				newLine++
+				newLeft--
+				continue
+			case line[0] == '-':
+				fn(DiffLine{Op: DiffRemoved, Path: path, Commit: commit, Line: newLine, Text: line[1:]})
+				oldLeft--
+				continue
+			case line[0] == '\\':
+				// "\ No newline at end of file" counts as no line.
+				continue
+			}
+			oldLeft, newLeft = 0, 0
+		}
+		switch {
+		case strings.HasPrefix(line, "commit "):
+			announce()
+			inFile = false
+			commit = strings.TrimSpace(strings.TrimPrefix(line, "commit "))
+		case strings.HasPrefix(line, "diff --git "):
+			announce()
+			path, blob, inFile, announced = pathFromGitHeader(line), "", true, false
+		case !inFile:
+		case strings.HasPrefix(line, "index "):
+			// index <old>..<new>[ <mode>]
+			if _, ids, ok := strings.Cut(line, ".."); ok {
+				blob, _, _ = strings.Cut(ids, " ")
+			}
+		case strings.HasPrefix(line, "+++ "):
+			rest := line[len("+++ "):]
+			if rest == "/dev/null" {
+				path = ""
+			} else if p, ok := postImagePath(rest); ok {
+				path = p
+			}
+		case strings.HasPrefix(line, "@@"):
+			m := hunkHeader.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			announce()
+			oldLeft, newLeft = hunkCount(m[1]), hunkCount(m[3])
+			newLine, _ = strconv.Atoi(m[2])
+			fn(DiffLine{Op: DiffHunk, Path: path, Commit: commit, Line: newLine})
+		}
+	}
+	announce()
+}
+
+// hunkCount reads a line count of a hunk header, which git leaves out when
+// it is 1.
+func hunkCount(s string) int {
+	if s == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(s)
+	return n
+}
 
 // parseDiff splits a unified diff into per-file added-line hunks. A file with
 // no added lines (a binary file or a pure rename) is still returned so
 // path-only rules such as pkcs12-file can match it.
 func parseDiff(diff string) []fileDiff {
 	var files []fileDiff
-	var cur *fileDiff
 	var h *hunk
-	var currentCommit string
-	newLine := 0
 	flush := func() {
-		if h != nil && len(h.lines) > 0 && cur != nil {
+		if h != nil && len(h.lines) > 0 && len(files) > 0 {
 			h.joined = strings.Join(h.lines, "\n")
 			h.lower = strings.ToLower(h.joined)
+			cur := &files[len(files)-1]
 			cur.hunks = append(cur.hunks, *h)
 		}
 		h = nil
 	}
-	for line := range strings.SplitSeq(diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "commit "):
-			currentCommit = strings.TrimSpace(strings.TrimPrefix(line, "commit "))
-		case strings.HasPrefix(line, "diff --git "):
+	WalkDiff(diff, func(l DiffLine) {
+		switch l.Op {
+		case DiffFile:
 			flush()
 			// A finding outlives the diff, and a substring of the diff
 			// would keep all of it in memory.
-			files = append(files, fileDiff{path: strings.Clone(pathFromGitHeader(line)), commit: currentCommit})
-			cur = &files[len(files)-1]
-		case cur == nil:
-		case strings.HasPrefix(line, "+++ "):
-			rest := line[len("+++ "):]
-			if rest == "/dev/null" {
-				cur.path = ""
-			} else if p, ok := postImagePath(rest); ok {
-				cur.path = strings.Clone(p)
-			}
-		case strings.HasPrefix(line, "@@"):
+			files = append(files, fileDiff{path: strings.Clone(l.Path), commit: l.Commit, blob: strings.Clone(l.Blob)})
+		case DiffHunk:
 			flush()
-			if m := hunkHeader.FindStringSubmatch(line); m != nil {
-				newLine, _ = strconv.Atoi(m[1])
-				h = &hunk{}
-			}
-		case h == nil:
-		case strings.HasPrefix(line, "+"):
-			h.lines = append(h.lines, line[1:])
-			h.numbers = append(h.numbers, newLine)
-			newLine++
-		case strings.HasPrefix(line, " "):
-			newLine++
+			h = &hunk{}
+		case DiffAdded:
+			h.lines = append(h.lines, l.Text)
+			h.numbers = append(h.numbers, l.Line)
 		}
-	}
+	})
 	flush()
 	return files
 }
+
+// HeaderPath returns the post-image path that a "diff --git" header line
+// names, unquoted.
+func HeaderPath(line string) string { return pathFromGitHeader(line) }
 
 func pathFromGitHeader(line string) string {
 	if i := strings.LastIndex(line, ` "b/`); i >= 0 {

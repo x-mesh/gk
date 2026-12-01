@@ -4835,6 +4835,7 @@ The forecast merges each open PR with `<remote>/<base>`, and then merges each pa
 It uses the remote branches from the last fetch.
 Use `--fetch` to update them first.
 The forecast reads at most 20 PRs for each base, the newest first, and stops after 10 seconds.
+It runs up to 8 merges at the same time, and fewer on a machine with fewer CPUs.
 A PR or a pair that the forecast cannot compute shows as unknown, never as clean.
 A PR shows `ready to merge` only when the review passed, CI passed, and the PR merges with its base without conflicts.
 

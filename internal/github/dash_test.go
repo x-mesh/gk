@@ -481,3 +481,24 @@ func TestDashboardReadsOthersAndViewer(t *testing.T) {
 		}
 	}
 }
+
+// The merged PRs of a repository are read without the head's checks, which
+// were most of the PR query's time and which the dashboard does not show for
+// a merged PR. GraphQL rejects a fragment that the query does not use, so the
+// fragment is defined only when the query reads a repository.
+func TestDashPRQueryMergedFragment(t *testing.T) {
+	q := dashPRQuery(true, false, false)
+	merged := q[strings.Index(q, "merged: pullRequests"):]
+	merged = merged[:strings.Index(merged, "\n")]
+	if !strings.Contains(merged, "...DashMerged") || !strings.Contains(q, "fragment DashMerged on PullRequest") {
+		t.Errorf("merged PRs do not use DashMerged:\n%s", q)
+	}
+	if strings.Contains(dashMergedFragment, "statusCheckRollup") || !strings.Contains(dashMergedFragment, "headRefOid") {
+		t.Errorf("DashMerged must leave out the checks and keep the head OID that cleanup rows match:\n%s", dashMergedFragment)
+	}
+	for _, other := range []string{dashPRQuery(false, false, true), dashPRQuery(false, true, true)} {
+		if strings.Contains(other, "DashMerged") {
+			t.Errorf("a query without a repository defines DashMerged:\n%s", other)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,69 @@ const (
 	dashForecastLimit  = 20
 	dashForecastBudget = 10 * time.Second
 )
+
+// dashForecastWorkers is how many merges of one forecast run at once. One
+// at a time, the 190 pairs of 20 PRs took 3.2 s before the first screen. The
+// cap leaves cores to the screen and to the agents that the dashboard
+// watches.
+var dashForecastWorkers = min(runtime.GOMAXPROCS(0), 8)
+
+// forEach calls fn for 0..n-1 on up to workers goroutines and returns when
+// all calls are done.
+func forEach(n, workers int, fn func(i int)) {
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(workers, n) {
+		wg.Go(func() {
+			for i := range next {
+				fn(i)
+			}
+		})
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+}
+
+// forecastTemps makes the temporary commit of base + a for each PR a once,
+// also when pairs with a run at the same time.
+type forecastTemps struct {
+	mu sync.Mutex
+	m  map[int]*forecastTemp
+}
+
+type forecastTemp struct {
+	once sync.Once
+	oid  string
+	err  error
+}
+
+func (t *forecastTemps) get(number int, build func() (string, error)) (string, error) {
+	t.mu.Lock()
+	if t.m == nil {
+		t.m = map[int]*forecastTemp{}
+	}
+	e, ok := t.m[number]
+	if !ok {
+		e = &forecastTemp{}
+		t.m[number] = e
+	}
+	t.mu.Unlock()
+	e.once.Do(func() { e.oid, e.err = build() })
+	return e.oid, e.err
+}
+
+// oid returns the temporary commit made for a PR, or "".
+func (t *forecastTemps) oid(number int) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.m[number]; ok {
+		return e.oid
+	}
+	return ""
+}
 
 // dashForecastEnv fixes the identity and date of the temporary commits, so
 // they need no user config and the same inputs give the same OID.
@@ -164,40 +228,57 @@ func forecastGroup(ctx context.Context, r, commitRunner *git.ExecRunner, remote 
 		pr   dashForecastPR
 		tree string
 	}
-	var clean []cleanPR
-	for _, p := range list {
+	// Each PR is merged with the base on its own, so the merges run at once
+	// and their outcomes are read back in list order.
+	type prOutcome struct {
+		unknown  string // the reason the PR could not be merged, or ""
+		conflict []string
+		tree     string
+	}
+	outcomes := make([]prOutcome, len(list))
+	forEach(len(list), dashForecastWorkers, func(i int) {
+		p := list[i]
 		if ctx.Err() != nil {
-			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: "time limit"})
-			continue
+			outcomes[i].unknown = "time limit"
+			return
 		}
 		// A git call cut off by the deadline fails like a missing object, so
 		// the deadline is checked before a failure is read as one.
 		if _, ok := dashRevParse(ctx, r, p.HeadOID+"^{commit}"); !ok || p.HeadOID == "" {
-			reason := "head not found: run gk dash --fetch"
+			outcomes[i].unknown = "head not found: run gk dash --fetch"
 			if ctx.Err() != nil {
-				reason = "time limit"
+				outcomes[i].unknown = "time limit"
 			}
-			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: reason})
-			continue
+			return
 		}
 		mb, ok := dashMergeBase(ctx, r, baseOID, p.HeadOID)
 		if !ok {
-			reason := "no merge base with " + g.Base
+			outcomes[i].unknown = "no merge base with " + g.Base
 			if ctx.Err() != nil {
-				reason = "time limit"
+				outcomes[i].unknown = "time limit"
 			}
-			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: reason})
-			continue
+			return
 		}
 		scan, err := scanMergeConflictsTree(ctx, r, mb, baseOID, p.HeadOID)
 		switch {
 		case err != nil:
-			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: err.Error()})
+			outcomes[i].unknown = err.Error()
 		case len(scan.conflicts) > 0:
-			g.BaseConflicts = append(g.BaseConflicts, dashBaseConflict{Number: p.Number, Files: scan.conflicts})
+			outcomes[i].conflict = scan.conflicts
+		default:
+			outcomes[i].tree = scan.treeOID
+		}
+	})
+	var clean []cleanPR
+	for i, p := range list {
+		switch o := outcomes[i]; {
+		case o.unknown != "":
+			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: o.unknown})
+		case len(o.conflict) > 0:
+			g.BaseConflicts = append(g.BaseConflicts, dashBaseConflict{Number: p.Number, Files: o.conflict})
 		default:
 			g.Clean = append(g.Clean, p.Number)
-			clean = append(clean, cleanPR{pr: p, tree: scan.treeOID})
+			clean = append(clean, cleanPR{pr: p, tree: o.tree})
 		}
 	}
 	for _, c := range clean {
@@ -209,23 +290,36 @@ func forecastGroup(ctx context.Context, r, commitRunner *git.ExecRunner, remote 
 		}
 	}
 
-	merged := map[int]string{} // PR number → temporary commit of base + PR
+	type pair struct{ a, b cleanPR }
+	var pairs []pair
 	for i := 0; i < len(clean); i++ {
 		for j := i + 1; j < len(clean); j++ {
-			if ctx.Err() != nil {
-				g.Uncomputed++
-				continue
-			}
-			a, b := clean[i], clean[j]
-			res := forecastPair(ctx, r, commitRunner, merged, baseOID, a.pr, a.tree, b.pr)
-			switch {
-			case res.err != nil && ctx.Err() != nil:
-				g.Uncomputed++
-			case res.err != nil:
-				g.Unknown = append(g.Unknown, dashForecastUnknown{A: a.pr.Number, B: b.pr.Number, Reason: res.err.Error()})
-			case len(res.files) > 0:
-				g.Pairs = append(g.Pairs, dashPairConflict{A: a.pr.Number, B: b.pr.Number, Files: res.files})
-			}
+			pairs = append(pairs, pair{clean[i], clean[j]})
+		}
+	}
+	type pairOutcome struct {
+		res        dashPairResult
+		uncomputed bool
+	}
+	results := make([]pairOutcome, len(pairs))
+	temps := &forecastTemps{}
+	forEach(len(pairs), dashForecastWorkers, func(i int) {
+		if ctx.Err() != nil {
+			results[i].uncomputed = true
+			return
+		}
+		pr := pairs[i]
+		res := forecastPair(ctx, r, commitRunner, temps, baseOID, pr.a.pr, pr.a.tree, pr.b.pr)
+		results[i] = pairOutcome{res: res, uncomputed: res.err != nil && ctx.Err() != nil}
+	})
+	for i, pr := range pairs {
+		switch o := results[i]; {
+		case o.uncomputed:
+			g.Uncomputed++
+		case o.res.err != nil:
+			g.Unknown = append(g.Unknown, dashForecastUnknown{A: pr.a.pr.Number, B: pr.b.pr.Number, Reason: o.res.err.Error()})
+		case len(o.res.files) > 0:
+			g.Pairs = append(g.Pairs, dashPairConflict{A: pr.a.pr.Number, B: pr.b.pr.Number, Files: o.res.files})
 		}
 	}
 	return g
@@ -234,7 +328,7 @@ func forecastGroup(ctx context.Context, r, commitRunner *git.ExecRunner, remote 
 // forecastPair merges b into a temporary commit of base + a. The merge base
 // is that of b and the merge of base and a, so a PR stacked on a, whose head
 // already contains a, does not conflict with a's own changes.
-func forecastPair(ctx context.Context, r, commitRunner *git.ExecRunner, merged map[int]string, baseOID string, a dashForecastPR, aTree string, b dashForecastPR) dashPairResult {
+func forecastPair(ctx context.Context, r, commitRunner *git.ExecRunner, temps *forecastTemps, baseOID string, a dashForecastPR, aTree string, b dashForecastPR) dashPairResult {
 	key := baseOID + " " + a.HeadOID + " " + b.HeadOID
 	dashForecastMemo.Lock()
 	if res, ok := dashForecastMemo.m[key]; ok {
@@ -243,14 +337,15 @@ func forecastPair(ctx context.Context, r, commitRunner *git.ExecRunner, merged m
 	}
 	dashForecastMemo.Unlock()
 
-	tmp, ok := merged[a.Number]
-	if !ok {
+	tmp, err := temps.get(a.Number, func() (string, error) {
 		out, stderr, err := commitRunner.Run(ctx, "commit-tree", aTree, "-p", baseOID, "-p", a.HeadOID, "-m", "gk dash forecast")
 		if err != nil {
-			return dashPairResult{err: dashGitErr("commit-tree", stderr, err)}
+			return "", dashGitErr("commit-tree", stderr, err)
 		}
-		tmp = strings.TrimSpace(string(out))
-		merged[a.Number] = tmp
+		return strings.TrimSpace(string(out)), nil
+	})
+	if err != nil {
+		return dashPairResult{err: err}
 	}
 	mb, ok := dashMergeBase(ctx, r, b.HeadOID, tmp)
 	if !ok {

@@ -21,7 +21,16 @@ var placeholderValues = []string{
 	// be the password.
 	"^[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)*(?:Pass|Password|Passwd|Pwd)[,;)]?$|^(?:[A-Z][a-z0-9]+)+(?:Pass|Password|Passwd|Pwd)[,;)]?$",
 	"^(?:String|string|str|&str|Option<.*|SecretString|bool|int)[,;>)]?$",
+	// The stock fake passwords of tests and docs, as they are: a password
+	// that starts with one can be real.
+	"(?i)^(?:hunter2|s3cr3t)[,;)]?$",
 }
+
+// exampleHost matches a URL whose host is a domain reserved for examples
+// (RFC 2606, RFC 6761): example.com, example.org, example.net, and the .test,
+// .example, and .invalid names. A credential there is a fixture. It runs on
+// the whole match, which ends with the host.
+var exampleHost = "(?i)@(?:[a-z0-9_-]+\\.)*(?:example\\.(?:com|org|net)|example|[a-z0-9_-]+\\.(?:example|test|invalid))$"
 
 // gkRules are the rules gk adds to the gitleaks ruleset, which rules.json
 // keeps as gitleaks ships it. A service password is often short or low in
@@ -38,7 +47,10 @@ var gkRules = []jsonRule{{
 	Regex:       "(?i)\\b[a-z][a-z0-9+.-]{1,20}://[^\\s:/?#@'\"`<>]{0,64}:([^\\s:/?#@'\"`<>]{6,128})@[a-z0-9_.-]{1,253}",
 	Keywords:    []string{"://"},
 	SecretGroup: 1,
-	Allowlists:  []jsonRuleAllow{{Regexes: placeholderValues}},
+	Allowlists: []jsonRuleAllow{
+		{Regexes: placeholderValues},
+		{RegexTarget: "match", Regexes: []string{exampleHost}},
+	},
 }, {
 	// Password=…; in an ADO.NET or ODBC connection string, and password=… in
 	// the query of a JDBC URL.

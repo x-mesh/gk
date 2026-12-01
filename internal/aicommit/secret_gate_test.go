@@ -186,6 +186,52 @@ func TestScanPayloadAllowKindsTrimmed(t *testing.T) {
 	}
 }
 
+// secrets.skip_paths reaches the gate as SkipFile and drops the findings
+// of the files it skips, from both scanners.
+func TestScanPayloadSkipFile(t *testing.T) {
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	payload := secrets.PayloadFileHeader("vendor/lib.js") + "\ntoken = \"" + pat + "\"\n" +
+		secrets.PayloadFileHeader("app.env") + "\ntoken = \"" + pat + "\"\n"
+	skipped := -1
+	got, err := ScanPayload(context.Background(), payload, SecretGateOptions{
+		RunGitleaks: true,
+		SkipFile:    func(p string) bool { return strings.HasPrefix(p, "vendor/") },
+		Skipped:     &skipped,
+	}, nil)
+	if err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	if len(got) == 0 {
+		t.Fatal("the finding in app.env was dropped too")
+	}
+	for _, f := range got {
+		if f.File != "app.env" {
+			t.Errorf("finding in a skipped file: %+v", f)
+		}
+	}
+	// The findings of the skipped file are counted, as many as the file
+	// alone gives, so the gate can say it left them out.
+	alone, err := ScanPayload(context.Background(), secrets.PayloadFileHeader("vendor/lib.js")+"\ntoken = \""+pat+"\"\n", SecretGateOptions{RunGitleaks: true}, nil)
+	if err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	if len(alone) == 0 || skipped != len(alone) {
+		t.Errorf("skipped = %d, want the %d finding(s) of vendor/lib.js", skipped, len(alone))
+	}
+}
+
+// Skipped is the count of this scan: with no SkipFile it is 0, whatever it
+// held before.
+func TestScanPayloadSkippedWithoutSkipFile(t *testing.T) {
+	skipped := 5
+	if _, err := ScanPayload(context.Background(), secrets.PayloadFileHeader("a.txt")+"\nhello\n", SecretGateOptions{Skipped: &skipped}, nil); err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	if skipped != 0 {
+		t.Errorf("skipped = %d, want 0", skipped)
+	}
+}
+
 // installFakeGitleaks puts a gitleaks script first on PATH. It reports one
 // "custom-rule" finding at line 1 of every file under its working directory
 // and appends its arguments and working directory to the returned log file.

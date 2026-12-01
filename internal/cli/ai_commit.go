@@ -320,8 +320,11 @@ func runAICommit(cmd *cobra.Command, args []string) error {
 		stopGate()
 		return err
 	}
+	var skipped int
 	findings, err := aicommit.ScanPayload(ctx, payload, aicommit.SecretGateOptions{
 		AllowKinds:  slices.Concat(flags.allowSecretKinds, cfg.Secrets.DisableRules),
+		SkipFile:    cfg.Secrets.Skipped,
+		Skipped:     &skipped,
 		RunGitleaks: true,
 		RepoDir:     runner.Dir,
 	}, nil)
@@ -329,6 +332,7 @@ func runAICommit(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	skipPathsNote(cmd.ErrOrStderr(), skipped)
 	if len(findings) > 0 {
 		// Two bypass paths converge here, both deliberately loud: --no-verify
 		// (turn off the commit guards wholesale) and --allow-secret-kind all

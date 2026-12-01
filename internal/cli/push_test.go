@@ -1090,3 +1090,102 @@ func TestScanCommitsToPush_Config(t *testing.T) {
 		t.Errorf("err = %v, want the invalid pattern named", err)
 	}
 }
+
+// A Rust file keeps its unit tests in a test module at its end. A finding
+// there is a test fixture, as in a _test.go file; a finding above it, in a
+// file without a test module, or with no post-image to read, stays.
+func TestScanDiffAdditions_RustTestModule(t *testing.T) {
+	src := "fn main() {\n    let url = \"postgres://app:Summer2026aa@db.internal/app\";\n}\n\n" +
+		"#[cfg(test)]\nmod tests {\n    #[test]\n    fn redacts() {\n        let url = \"postgres://app:Winter2027bb@db.internal/app\";\n    }\n}\n"
+	diff := "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..abc1234 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n" +
+		"@@ -1,0 +2 @@\n+    let url = \"postgres://app:Summer2026aa@db.internal/app\";\n" +
+		"@@ -8,0 +9 @@\n+        let url = \"postgres://app:Winter2027bb@db.internal/app\";\n"
+	read := func(content string) func(string) (string, bool) {
+		return func(id string) (string, bool) { return content, id == "abc1234" }
+	}
+	lines := func(fs []secrets.Finding) []int {
+		var out []int
+		for _, f := range fs {
+			out = append(out, f.FileLine)
+		}
+		return out
+	}
+	if got := lines(scanDiffAdditionsWith(diff, read(src), nil)); !slices.Equal(got, []int{2}) {
+		t.Errorf("findings at %v, want only line 2 above the test module", got)
+	}
+	if got := lines(scanDiffAdditionsWith(diff, nil, nil)); !slices.Equal(got, []int{2, 9}) {
+		t.Errorf("without the post-image: findings at %v, want both", got)
+	}
+	unread := func(string) (string, bool) { return "", false }
+	if got := lines(scanDiffAdditionsWith(diff, unread, nil)); !slices.Equal(got, []int{2, 9}) {
+		t.Errorf("the post-image not read: findings at %v, want both", got)
+	}
+	// Code after the test module is not a test: its finding stays.
+	after := src + "\nconst URL: &str = \"postgres://app:Autumn2028cc@db.internal/app\";\n"
+	afterDiff := diff + "@@ -11,0 +13 @@\n+const URL: &str = \"postgres://app:Autumn2028cc@db.internal/app\";\n"
+	if got := lines(scanDiffAdditionsWith(afterDiff, read(after), nil)); !slices.Equal(got, []int{2, 13}) {
+		t.Errorf("code after the test module: findings at %v, want 2 and 13", got)
+	}
+	notModule := strings.Replace(src, "mod tests {", "fn helper() {", 1)
+	if got := lines(scanDiffAdditionsWith(diff, read(notModule), nil)); !slices.Equal(got, []int{2, 9}) {
+		t.Errorf("#[cfg(test)] on a function: findings at %v, want both", got)
+	}
+}
+
+func TestRustTestModules(t *testing.T) {
+	for _, c := range []struct {
+		name, src string
+		want      []lineRange
+	}{
+		{"at the end", "fn a() {}\n#[cfg(test)]\nmod tests {\n}\n", []lineRange{{2, 4}}},
+		{"cfg(test) on a use, then a module", "#[cfg(test)]\nuse x::y;\nfn a() {}\n#[cfg(test)]\nmod t {}\n", []lineRange{{4, 5}}},
+		{"more attributes and a visibility", "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {\n}\n", []lineRange{{1, 4}}},
+		{"on a function", "#[cfg(test)]\nfn helper() {}\n", nil},
+		{"none", "fn a() {}\n", nil},
+		{"code after the module", "#[cfg(test)]\nmod tests {\n    fn f() { let s = \"}\"; }\n}\nconst URL: &str = \"x\";\n", []lineRange{{1, 4}}},
+		{"in a block comment", "/*\n#[cfg(test)]\nmod tests {\n*/\nconst URL: &str = \"x\";\n", nil},
+		{"in a nested block comment", "/* /* */\n#[cfg(test)]\nmod tests {\n*/\n}\n", nil},
+		{"in a line comment", "// #[cfg(test)]\n// mod tests {\nconst URL: &str = \"x\";\n", nil},
+		{"in a string", "const S: &str = \"\n#[cfg(test)]\nmod tests {\n\";\nconst URL: &str = \"x\";\n", nil},
+		{"in a raw string", "const S: &str = r#\"\n#[cfg(test)]\nmod tests {\n\"#;\nconst URL: &str = \"x\";\n", nil},
+		{"a brace in a character", "#[cfg(test)]\nmod tests {\n    const C: char = '{';\n}\nconst URL: &str = \"x\";\n", []lineRange{{1, 4}}},
+		{"a lifetime", "#[cfg(test)]\nmod tests {\n    fn f<'a>(s: &'a str) -> &'a str { s }\n}\nfn g() {}\n", []lineRange{{1, 4}}},
+		{"a module in a file", "#[cfg(test)]\nmod tests;\nconst URL: &str = \"x\";\n", nil},
+		{"a body that does not close", "#[cfg(test)]\nmod tests {\nconst URL: &str = \"x\";\n", nil},
+		{"an escape at the end of the file", "#[cfg(test)]\nmod tests {\n}\nconst C: char = '\\", []lineRange{{1, 3}}},
+		{"a quote at the end of the file", "fn a() {}\n'", nil},
+		{"two modules", "#[cfg(test)]\nmod a {\n}\nfn f() {}\n#[cfg(test)]\nmod b {}\n", []lineRange{{1, 3}, {5, 6}}},
+	} {
+		if got := rustTestModules(c.src); !slices.Equal(got, c.want) {
+			t.Errorf("%s: rustTestModules = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The AI commit gate says how many findings secrets.skip_paths left out.
+func TestSkipPathsNote(t *testing.T) {
+	var b strings.Builder
+	skipPathsNote(&b, 0)
+	if b.Len() != 0 {
+		t.Errorf("a note for none: %q", b.String())
+	}
+	skipPathsNote(&b, 2)
+	if !strings.Contains(b.String(), "2 secret finding(s)") || !strings.Contains(b.String(), "secrets.skip_paths") {
+		t.Errorf("note = %q", b.String())
+	}
+}
+
+// secrets.skip_paths drops the findings in matching files and counts them.
+func TestFilterPushFindings_SkipPaths(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Secrets.SkipPaths = []string{"vendor/**"}
+	opts, err := pushScanOptionsFrom(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := []secrets.Finding{{Kind: "github-pat", File: "vendor/x.js"}, {Kind: "github-pat", File: "app/x.js"}}
+	kept, dropped := filterPushFindings(fs, opts)
+	if len(kept) != 1 || kept[0].File != "app/x.js" || dropped != 1 {
+		t.Errorf("kept %+v, dropped %d; want app/x.js and 1 dropped", kept, dropped)
+	}
+}

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -384,6 +386,8 @@ func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([
 type pushScanOptions struct {
 	// disabled reports whether secrets.disable_rules turns a rule off.
 	disabled func(id string) bool
+	// skipped reports whether secrets.skip_paths skips a file.
+	skipped func(path string) bool
 	// extra are the compiled push.secret_patterns, applied to added lines.
 	extra []*regexp.Regexp
 }
@@ -399,6 +403,9 @@ func pushScanOptionsFrom(cfg *config.Config) (pushScanOptions, error) {
 	if len(cfg.Secrets.DisableRules) > 0 {
 		o.disabled = cfg.Secrets.Disabled
 	}
+	if len(cfg.Secrets.SkipPaths) > 0 {
+		o.skipped = cfg.Secrets.Skipped
+	}
 	compiled, bad := secrets.CompilePatterns(cfg.Push.SecretPatterns)
 	if len(bad) > 0 {
 		return o, fmt.Errorf("push.secret_patterns: %q is not a valid regular expression", bad[0])
@@ -408,7 +415,8 @@ func pushScanOptionsFrom(cfg *config.Config) (pushScanOptions, error) {
 }
 
 // scanCommitsToPushWith is scanCommitsToPush with the scan config. It also
-// returns how many findings secrets.disable_rules dropped.
+// returns how many findings secrets.disable_rules and secrets.skip_paths
+// dropped.
 func scanCommitsToPushWith(ctx context.Context, r git.Runner, remote, cmp string, opts pushScanOptions) ([]secrets.Finding, int, error) {
 	blobs := rules.NewBlobReader(ctx, r)
 	findings, err := scanPushRange(ctx, r, remote, cmp, blobs, opts)
@@ -418,23 +426,40 @@ func scanCommitsToPushWith(ctx context.Context, r git.Runner, remote, cmp string
 	if err != nil {
 		return nil, 0, err
 	}
-	if opts.disabled == nil {
-		return findings, 0, nil
+	kept, dropped := filterPushFindings(findings, opts)
+	return kept, dropped, nil
+}
+
+// filterPushFindings drops the findings of the rules that
+// secrets.disable_rules turns off and of the files that secrets.skip_paths
+// skips, and returns how many it dropped.
+func filterPushFindings(findings []secrets.Finding, opts pushScanOptions) ([]secrets.Finding, int) {
+	if opts.disabled == nil && opts.skipped == nil {
+		return findings, 0
 	}
 	kept := findings[:0]
 	for _, f := range findings {
-		if !opts.disabled(f.Kind) {
-			kept = append(kept, f)
+		if opts.disabled != nil && opts.disabled(f.Kind) || opts.skipped != nil && opts.skipped(f.File) {
+			continue
 		}
+		kept = append(kept, f)
 	}
-	return kept, len(findings) - len(kept), nil
+	return kept, len(findings) - len(kept)
 }
 
-// disabledScanNote tells that secrets.disable_rules dropped findings, so a
-// push that passes does not read as clean.
+// disabledScanNote tells that the config dropped findings, so a push that
+// passes does not read as clean.
 func disabledScanNote(w io.Writer, n int) {
 	if n > 0 {
-		fmt.Fprintf(w, "note: %d secret finding(s) of rules that secrets.disable_rules turns off were not reported\n", n)
+		fmt.Fprintf(w, "note: %d secret finding(s) that secrets.disable_rules or secrets.skip_paths leave out were not reported\n", n)
+	}
+}
+
+// skipPathsNote tells that secrets.skip_paths dropped findings of the AI
+// commit gate, so a commit that passes does not read as clean.
+func skipPathsNote(w io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(w, "note: %d secret finding(s) in files that secrets.skip_paths skips were not reported\n", n)
 	}
 }
 
@@ -556,6 +581,7 @@ func scanDiffAdditionsWith(diff string, blob gitleaksrules.BlobFunc, extra []*re
 		}
 	}
 	findings = append(findings, customFindings(diff, extra)...)
+	findings = dropRustTestModules(diff, blob, findings)
 	if len(findings) == 0 {
 		return nil
 	}
@@ -599,6 +625,216 @@ func scanDiffAdditionsWith(diff string, blob gitleaksrules.BlobFunc, extra []*re
 		}
 	}
 	return findings
+}
+
+// dropRustTestModules drops the findings in the test modules of a Rust file.
+// Rust keeps unit tests in the source file, so the test-file check by name
+// does not see them, and their fixtures held most of the URL credentials
+// that a push stopped on. A test module is a mod with a body under
+// #[cfg(test)], from that attribute to the brace that closes the body; the
+// lines after it are not tests, and neither is text in a comment or a
+// string. The post-image is read through blob; without it the findings stay.
+func dropRustTestModules(diff string, blob gitleaksrules.BlobFunc, findings []secrets.Finding) []secrets.Finding {
+	if blob == nil || !slices.ContainsFunc(findings, func(f secrets.Finding) bool { return strings.HasSuffix(f.File, ".rs") }) {
+		return findings
+	}
+	type section struct{ commit, path string }
+	blobOf := map[section]string{}
+	gitleaksrules.WalkDiff(diff, func(l gitleaksrules.DiffLine) {
+		if l.Op == gitleaksrules.DiffFile && strings.HasSuffix(l.Path, ".rs") {
+			blobOf[section{l.Commit, l.Path}] = l.Blob
+		}
+	})
+	modules := map[string][]lineRange{}
+	kept := findings[:0]
+	for _, f := range findings {
+		id := blobOf[section{f.Commit, f.File}]
+		if !strings.HasSuffix(f.File, ".rs") || id == "" {
+			kept = append(kept, f)
+			continue
+		}
+		ranges, ok := modules[id]
+		if !ok {
+			if content, read := blob(id); read {
+				ranges = rustTestModules(content)
+			}
+			modules[id] = ranges
+		}
+		if !slices.ContainsFunc(ranges, func(r lineRange) bool { return r.first <= f.FileLine && f.FileLine <= r.last }) {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
+// lineRange is the lines first to last of a file, 1-based and inclusive.
+type lineRange struct{ first, last int }
+
+var (
+	rustCfgTest = regexp.MustCompile(`^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]`)
+	// The item after the attributes: an optional visibility, mod, its
+	// name, and the brace that opens its body.
+	rustModOpen = regexp.MustCompile(`^(?:pub\s*(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{`)
+)
+
+// rustTestModules returns the lines of the test modules in a Rust file. A
+// module whose body does not close is not one: the file does not parse.
+func rustTestModules(content string) []lineRange {
+	code := rustCode(content)
+	var out []lineRange
+	for i := 0; i < len(code); i++ {
+		if code[i] != '#' {
+			continue
+		}
+		m := rustCfgTest.FindStringIndex(code[i:])
+		if m == nil {
+			continue
+		}
+		j := i + m[1]
+		// Other attributes may follow #[cfg(test)] before the item.
+		for {
+			j += len(code[j:]) - len(strings.TrimLeft(code[j:], " \t\r\n"))
+			if !strings.HasPrefix(code[j:], "#") {
+				break
+			}
+			end := strings.IndexByte(code[j:], ']')
+			if end < 0 {
+				return out
+			}
+			j += end + 1
+		}
+		open := rustModOpen.FindStringIndex(code[j:])
+		if open == nil {
+			continue
+		}
+		body := j + open[1] - 1
+		closing := matchingBrace(code, body)
+		if closing < 0 {
+			return out
+		}
+		out = append(out, lineRange{1 + strings.Count(code[:i], "\n"), 1 + strings.Count(code[:closing], "\n")})
+		i = closing
+	}
+	return out
+}
+
+// matchingBrace returns the index of the brace that closes the one at open,
+// or -1.
+func matchingBrace(code string, open int) int {
+	depth := 0
+	for i := open; i < len(code); i++ {
+		switch code[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// rustCode returns content with its comments, strings, and character
+// literals turned into spaces, newlines kept, so what is left is code at the
+// same offsets and lines.
+func rustCode(content string) string {
+	b := []byte(content)
+	blank := func(from, to int) {
+		for k := from; k < to && k < len(b); k++ {
+			if b[k] != '\n' {
+				b[k] = ' '
+			}
+		}
+	}
+	ident := func(c byte) bool {
+		return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	s := content
+	for i := 0; i < len(s); {
+		switch {
+		case strings.HasPrefix(s[i:], "//"):
+			end := strings.IndexByte(s[i:], '\n')
+			if end < 0 {
+				end = len(s) - i
+			}
+			blank(i, i+end)
+			i += end
+		case strings.HasPrefix(s[i:], "/*"):
+			// Block comments nest in Rust.
+			depth, j := 0, i
+			for j < len(s) {
+				if strings.HasPrefix(s[j:], "/*") {
+					depth++
+					j += 2
+				} else if strings.HasPrefix(s[j:], "*/") {
+					j += 2
+					if depth--; depth == 0 {
+						break
+					}
+				} else {
+					j++
+				}
+			}
+			blank(i, j)
+			i = j
+		case (s[i] == 'r' || strings.HasPrefix(s[i:], "br")) && (i == 0 || !ident(s[i-1])) && rawStringStart(s[i:]) > 0:
+			start := rawStringStart(s[i:])
+			hashes := strings.Count(s[i:i+start], "#")
+			end := strings.Index(s[i+start:], "\""+strings.Repeat("#", hashes))
+			if end < 0 {
+				blank(i, len(s))
+				return string(b)
+			}
+			j := i + start + end + 1 + hashes
+			blank(i, j)
+			i = j
+		case s[i] == '"':
+			j := i + 1
+			for j < len(s) && s[j] != '"' {
+				if s[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			blank(i, j+1)
+			i = j + 1
+		case s[i] == '\'':
+			// A character literal, not a lifetime: an escape, or one
+			// character and the closing quote.
+			if strings.HasPrefix(s[i+1:], "\\") && i+3 <= len(s) {
+				if end := strings.IndexByte(s[i+3:], '\''); end >= 0 {
+					blank(i, i+3+end+1)
+					i += 3 + end + 1
+					continue
+				}
+			} else if _, size := utf8.DecodeRuneInString(s[i+1:]); size > 0 && i+1+size < len(s) && s[i+1+size] == '\'' {
+				blank(i, i+2+size)
+				i += 2 + size
+				continue
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// rawStringStart returns the length of the opening of a raw string at the
+// start of s, r#" or br##" and the like, or 0 when s does not start one.
+func rawStringStart(s string) int {
+	i := 1
+	if strings.HasPrefix(s, "br") {
+		i = 2
+	}
+	for i < len(s) && s[i] == '#' {
+		i++
+	}
+	if i < len(s) && s[i] == '"' {
+		return i + 1
+	}
+	return 0
 }
 
 // customFindings applies the push.secret_patterns regexes to the added

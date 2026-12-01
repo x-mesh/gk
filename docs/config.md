@@ -681,7 +681,7 @@ See [`gk guard check`](commands.md#gk-rules) for the rule IDs that gk adds.
 | Type | list of path patterns |
 | Default | `[]` |
 
-Leave out the secret findings in files that match a pattern, such as a vendored library or test data. `gk guard check`, `gk push`, `gk ship`, and the secret gate of `gk commit` with AI drop these findings. `gk guard check` adds one `info` violation that counts them, and `gk push` and `gk ship` print a note. A pattern without a slash matches the file name in any directory, as in `.gitignore`. A pattern with a slash matches the path from the repository root. `*` and `?` match inside one directory name, and `**` matches any number of directories. A file in an archive is also matched by the path of the archive.
+Leave out the secret findings in files that match a pattern, such as a vendored library or test data. `gk guard check`, `gk push`, `gk ship`, and the secret gate of `gk commit` with AI drop these findings. `gk guard check` adds one `info` violation that counts them, and `gk push`, `gk ship`, and `gk commit` print a note. A pattern without a slash matches the file name in any directory, as in `.gitignore`. A pattern with a slash matches the path from the repository root. `*` and `?` match inside one directory name, and `**` matches any number of directories. A file in an archive is also matched by the path of the archive.
 
 ```bash
 gk config set --local secrets.skip_paths+= 'public/vendor/**'

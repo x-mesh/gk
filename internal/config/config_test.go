@@ -50,6 +50,19 @@ func TestSecretsConfig(t *testing.T) {
 
 func TestSecretsConfigSkipped(t *testing.T) {
 	s := SecretsConfig{SkipPaths: []string{"vendor/**", "*.min.js", "**/testdata/**", " docs/*.md "}}
+	// A pattern without a slash is a file name, in an archive too.
+	names := SecretsConfig{SkipPaths: []string{"a.properties"}}
+	for path, want := range map[string]bool{
+		"lib/app.jar!a.properties":      true,
+		"lib/app.jar!conf/a.properties": true,
+		"a.properties":                  true,
+		"lib/app.jar!xa.properties":     false,
+		"a.properties.jar!b.yml":        false,
+	} {
+		if got := names.Skipped(path); got != want {
+			t.Errorf("a.properties: Skipped(%q) = %v, want %v", path, got, want)
+		}
+	}
 	for path, want := range map[string]bool{
 		"vendor/lib/x.js":             true,
 		"web/vendor/lib/x.js":         false,

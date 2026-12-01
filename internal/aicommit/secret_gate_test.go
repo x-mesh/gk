@@ -192,9 +192,11 @@ func TestScanPayloadSkipFile(t *testing.T) {
 	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
 	payload := secrets.PayloadFileHeader("vendor/lib.js") + "\ntoken = \"" + pat + "\"\n" +
 		secrets.PayloadFileHeader("app.env") + "\ntoken = \"" + pat + "\"\n"
+	skipped := -1
 	got, err := ScanPayload(context.Background(), payload, SecretGateOptions{
 		RunGitleaks: true,
 		SkipFile:    func(p string) bool { return strings.HasPrefix(p, "vendor/") },
+		Skipped:     &skipped,
 	}, nil)
 	if err != nil {
 		t.Fatalf("ScanPayload: %v", err)
@@ -206,6 +208,15 @@ func TestScanPayloadSkipFile(t *testing.T) {
 		if f.File != "app.env" {
 			t.Errorf("finding in a skipped file: %+v", f)
 		}
+	}
+	// The findings of the skipped file are counted, as many as the file
+	// alone gives, so the gate can say it left them out.
+	alone, err := ScanPayload(context.Background(), secrets.PayloadFileHeader("vendor/lib.js")+"\ntoken = \""+pat+"\"\n", SecretGateOptions{RunGitleaks: true}, nil)
+	if err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	if len(alone) == 0 || skipped != len(alone) {
+		t.Errorf("skipped = %d, want the %d finding(s) of vendor/lib.js", skipped, len(alone))
 	}
 }
 

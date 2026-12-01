@@ -1116,23 +1116,60 @@ func TestScanDiffAdditions_RustTestModule(t *testing.T) {
 	if got := lines(scanDiffAdditionsWith(diff, nil, nil)); !slices.Equal(got, []int{2, 9}) {
 		t.Errorf("without the post-image: findings at %v, want both", got)
 	}
+	unread := func(string) (string, bool) { return "", false }
+	if got := lines(scanDiffAdditionsWith(diff, unread, nil)); !slices.Equal(got, []int{2, 9}) {
+		t.Errorf("the post-image not read: findings at %v, want both", got)
+	}
+	// Code after the test module is not a test: its finding stays.
+	after := src + "\nconst URL: &str = \"postgres://app:Autumn2028cc@db.internal/app\";\n"
+	afterDiff := diff + "@@ -11,0 +13 @@\n+const URL: &str = \"postgres://app:Autumn2028cc@db.internal/app\";\n"
+	if got := lines(scanDiffAdditionsWith(afterDiff, read(after), nil)); !slices.Equal(got, []int{2, 13}) {
+		t.Errorf("code after the test module: findings at %v, want 2 and 13", got)
+	}
 	notModule := strings.Replace(src, "mod tests {", "fn helper() {", 1)
 	if got := lines(scanDiffAdditionsWith(diff, read(notModule), nil)); !slices.Equal(got, []int{2, 9}) {
 		t.Errorf("#[cfg(test)] on a function: findings at %v, want both", got)
 	}
 }
 
-func TestRustTestModuleLine(t *testing.T) {
-	for src, want := range map[string]int{
-		"fn a() {}\n#[cfg(test)]\nmod tests {\n}\n":                    2,
-		"#[cfg(test)]\nuse x::y;\nfn a() {}\n#[cfg(test)]\nmod t {}\n": 4,
-		"#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {}\n":     1,
-		"#[cfg(test)]\nfn helper() {}\n":                               0,
-		"fn a() {}\n":                                                  0,
+func TestRustTestModules(t *testing.T) {
+	for _, c := range []struct {
+		name, src string
+		want      []lineRange
+	}{
+		{"at the end", "fn a() {}\n#[cfg(test)]\nmod tests {\n}\n", []lineRange{{2, 4}}},
+		{"cfg(test) on a use, then a module", "#[cfg(test)]\nuse x::y;\nfn a() {}\n#[cfg(test)]\nmod t {}\n", []lineRange{{4, 5}}},
+		{"more attributes and a visibility", "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {\n}\n", []lineRange{{1, 4}}},
+		{"on a function", "#[cfg(test)]\nfn helper() {}\n", nil},
+		{"none", "fn a() {}\n", nil},
+		{"code after the module", "#[cfg(test)]\nmod tests {\n    fn f() { let s = \"}\"; }\n}\nconst URL: &str = \"x\";\n", []lineRange{{1, 4}}},
+		{"in a block comment", "/*\n#[cfg(test)]\nmod tests {\n*/\nconst URL: &str = \"x\";\n", nil},
+		{"in a nested block comment", "/* /* */\n#[cfg(test)]\nmod tests {\n*/\n}\n", nil},
+		{"in a line comment", "// #[cfg(test)]\n// mod tests {\nconst URL: &str = \"x\";\n", nil},
+		{"in a string", "const S: &str = \"\n#[cfg(test)]\nmod tests {\n\";\nconst URL: &str = \"x\";\n", nil},
+		{"in a raw string", "const S: &str = r#\"\n#[cfg(test)]\nmod tests {\n\"#;\nconst URL: &str = \"x\";\n", nil},
+		{"a brace in a character", "#[cfg(test)]\nmod tests {\n    const C: char = '{';\n}\nconst URL: &str = \"x\";\n", []lineRange{{1, 4}}},
+		{"a lifetime", "#[cfg(test)]\nmod tests {\n    fn f<'a>(s: &'a str) -> &'a str { s }\n}\nfn g() {}\n", []lineRange{{1, 4}}},
+		{"a module in a file", "#[cfg(test)]\nmod tests;\nconst URL: &str = \"x\";\n", nil},
+		{"a body that does not close", "#[cfg(test)]\nmod tests {\nconst URL: &str = \"x\";\n", nil},
+		{"two modules", "#[cfg(test)]\nmod a {\n}\nfn f() {}\n#[cfg(test)]\nmod b {}\n", []lineRange{{1, 3}, {5, 6}}},
 	} {
-		if got := rustTestModuleLine(src); got != want {
-			t.Errorf("rustTestModuleLine(%q) = %d, want %d", src, got, want)
+		if got := rustTestModules(c.src); !slices.Equal(got, c.want) {
+			t.Errorf("%s: rustTestModules = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// The AI commit gate says how many findings secrets.skip_paths left out.
+func TestSkipPathsNote(t *testing.T) {
+	var b strings.Builder
+	skipPathsNote(&b, 0)
+	if b.Len() != 0 {
+		t.Errorf("a note for none: %q", b.String())
+	}
+	skipPathsNote(&b, 2)
+	if !strings.Contains(b.String(), "2 secret finding(s)") || !strings.Contains(b.String(), "secrets.skip_paths") {
+		t.Errorf("note = %q", b.String())
 	}
 }
 

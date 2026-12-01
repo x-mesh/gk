@@ -39,7 +39,10 @@ type SecretGateOptions struct {
 	AllowKinds    []string
 	// SkipFile reports whether secrets.skip_paths skips a payload file; its
 	// findings are dropped. Nil skips nothing.
-	SkipFile    func(path string) bool
+	SkipFile func(path string) bool
+	// Skipped, when set, receives how many findings SkipFile dropped, so a
+	// gate that passes does not read as clean.
+	Skipped     *int
 	RunGitleaks bool
 	RepoDir     string
 }
@@ -204,13 +207,18 @@ func ScanPayload(ctx context.Context, payload string, opts SecretGateOptions, gl
 	}
 
 	if opts.SkipFile != nil {
-		kept := out[:0]
+		var kept, skipped []SecretFinding
 		for _, f := range out {
-			if !opts.SkipFile(f.File) {
+			if opts.SkipFile(f.File) {
+				skipped = append(skipped, f)
+			} else {
 				kept = append(kept, f)
 			}
 		}
 		out = kept
+		if opts.Skipped != nil {
+			*opts.Skipped = len(dedupeFindings(skipped))
+		}
 	}
 	return dedupeFindings(out), nil
 }

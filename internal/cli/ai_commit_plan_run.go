@@ -228,15 +228,18 @@ func applyCommitPlan(cmd *cobra.Command, ctx context.Context, runner git.Runner,
 	if perr != nil {
 		return perr
 	}
+	var skipped int
 	findings, serr := aicommit.ScanPayload(ctx, payload, aicommit.SecretGateOptions{
 		AllowKinds:  slices.Concat(flags.allowSecretKinds, cfg.Secrets.DisableRules),
 		SkipFile:    cfg.Secrets.Skipped,
+		Skipped:     &skipped,
 		RunGitleaks: true,
 		RepoDir:     repoRoot,
 	}, nil)
 	if serr != nil {
 		return serr
 	}
+	skipPathsNote(cmd.ErrOrStderr(), skipped)
 	if len(findings) > 0 {
 		if secretBypass(flags.noVerify, flags.allowSecretKinds) {
 			via := "--allow-secret-kind all"

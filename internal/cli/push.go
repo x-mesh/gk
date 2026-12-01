@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -454,6 +455,14 @@ func disabledScanNote(w io.Writer, n int) {
 	}
 }
 
+// skipPathsNote tells that secrets.skip_paths dropped findings of the AI
+// commit gate, so a commit that passes does not read as clean.
+func skipPathsNote(w io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(w, "note: %d secret finding(s) in files that secrets.skip_paths skips were not reported\n", n)
+	}
+}
+
 // scanPushRange is scanCommitsToPush with the reader of the YAML files whose
 // parent keys sit above a hunk.
 func scanPushRange(ctx context.Context, r git.Runner, remote, cmp string, blobs *rules.BlobReader, opts pushScanOptions) ([]secrets.Finding, error) {
@@ -618,12 +627,13 @@ func scanDiffAdditionsWith(diff string, blob gitleaksrules.BlobFunc, extra []*re
 	return findings
 }
 
-// dropRustTestModules drops the findings in the test module of a Rust file.
+// dropRustTestModules drops the findings in the test modules of a Rust file.
 // Rust keeps unit tests in the source file, so the test-file check by name
 // does not see them, and their fixtures held most of the URL credentials
-// that a push stopped on. Clippy's items_after_test_module keeps the module
-// at the end of the file, so the lines from its #[cfg(test)] on are tests.
-// The post-image is read through blob; without it the findings stay.
+// that a push stopped on. A test module is a mod with a body under
+// #[cfg(test)], from that attribute to the brace that closes the body; the
+// lines after it are not tests, and neither is text in a comment or a
+// string. The post-image is read through blob; without it the findings stay.
 func dropRustTestModules(diff string, blob gitleaksrules.BlobFunc, findings []secrets.Finding) []secrets.Finding {
 	if blob == nil || !slices.ContainsFunc(findings, func(f secrets.Finding) bool { return strings.HasSuffix(f.File, ".rs") }) {
 		return findings
@@ -635,7 +645,7 @@ func dropRustTestModules(diff string, blob gitleaksrules.BlobFunc, findings []se
 			blobOf[section{l.Commit, l.Path}] = l.Blob
 		}
 	})
-	testLine := map[string]int{}
+	modules := map[string][]lineRange{}
 	kept := findings[:0]
 	for _, f := range findings {
 		id := blobOf[section{f.Commit, f.File}]
@@ -643,38 +653,186 @@ func dropRustTestModules(diff string, blob gitleaksrules.BlobFunc, findings []se
 			kept = append(kept, f)
 			continue
 		}
-		line, ok := testLine[id]
+		ranges, ok := modules[id]
 		if !ok {
 			if content, read := blob(id); read {
-				line = rustTestModuleLine(content)
+				ranges = rustTestModules(content)
 			}
-			testLine[id] = line
+			modules[id] = ranges
 		}
-		if line == 0 || f.FileLine < line {
+		if !slices.ContainsFunc(ranges, func(r lineRange) bool { return r.first <= f.FileLine && f.FileLine <= r.last }) {
 			kept = append(kept, f)
 		}
 	}
 	return kept
 }
 
-// rustTestModuleLine returns the 1-based line of the first #[cfg(test)]
-// that opens a module, or 0 when the file has none.
-func rustTestModuleLine(content string) int {
-	lines := strings.Split(content, "\n")
-	for i, l := range lines {
-		if strings.TrimSpace(l) != "#[cfg(test)]" {
+// lineRange is the lines first to last of a file, 1-based and inclusive.
+type lineRange struct{ first, last int }
+
+var (
+	rustCfgTest = regexp.MustCompile(`^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]`)
+	// The item after the attributes: an optional visibility, mod, its
+	// name, and the brace that opens its body.
+	rustModOpen = regexp.MustCompile(`^(?:pub\s*(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{`)
+)
+
+// rustTestModules returns the lines of the test modules in a Rust file. A
+// module whose body does not close is not one: the file does not parse.
+func rustTestModules(content string) []lineRange {
+	code := rustCode(content)
+	var out []lineRange
+	for i := 0; i < len(code); i++ {
+		if code[i] != '#' {
 			continue
 		}
-		for j := i + 1; j < len(lines) && j <= i+3; j++ {
-			t := strings.TrimSpace(lines[j])
-			if t == "" || strings.HasPrefix(t, "#[") || strings.HasPrefix(t, "//") {
+		m := rustCfgTest.FindStringIndex(code[i:])
+		if m == nil {
+			continue
+		}
+		j := i + m[1]
+		// Other attributes may follow #[cfg(test)] before the item.
+		for {
+			j += len(code[j:]) - len(strings.TrimLeft(code[j:], " \t\r\n"))
+			if !strings.HasPrefix(code[j:], "#") {
+				break
+			}
+			end := strings.IndexByte(code[j:], ']')
+			if end < 0 {
+				return out
+			}
+			j += end + 1
+		}
+		open := rustModOpen.FindStringIndex(code[j:])
+		if open == nil {
+			continue
+		}
+		body := j + open[1] - 1
+		closing := matchingBrace(code, body)
+		if closing < 0 {
+			return out
+		}
+		out = append(out, lineRange{1 + strings.Count(code[:i], "\n"), 1 + strings.Count(code[:closing], "\n")})
+		i = closing
+	}
+	return out
+}
+
+// matchingBrace returns the index of the brace that closes the one at open,
+// or -1.
+func matchingBrace(code string, open int) int {
+	depth := 0
+	for i := open; i < len(code); i++ {
+		switch code[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// rustCode returns content with its comments, strings, and character
+// literals turned into spaces, newlines kept, so what is left is code at the
+// same offsets and lines.
+func rustCode(content string) string {
+	b := []byte(content)
+	blank := func(from, to int) {
+		for k := from; k < to && k < len(b); k++ {
+			if b[k] != '\n' {
+				b[k] = ' '
+			}
+		}
+	}
+	ident := func(c byte) bool {
+		return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	s := content
+	for i := 0; i < len(s); {
+		switch {
+		case strings.HasPrefix(s[i:], "//"):
+			end := strings.IndexByte(s[i:], '\n')
+			if end < 0 {
+				end = len(s) - i
+			}
+			blank(i, i+end)
+			i += end
+		case strings.HasPrefix(s[i:], "/*"):
+			// Block comments nest in Rust.
+			depth, j := 0, i
+			for j < len(s) {
+				if strings.HasPrefix(s[j:], "/*") {
+					depth++
+					j += 2
+				} else if strings.HasPrefix(s[j:], "*/") {
+					j += 2
+					if depth--; depth == 0 {
+						break
+					}
+				} else {
+					j++
+				}
+			}
+			blank(i, j)
+			i = j
+		case (s[i] == 'r' || strings.HasPrefix(s[i:], "br")) && (i == 0 || !ident(s[i-1])) && rawStringStart(s[i:]) > 0:
+			start := rawStringStart(s[i:])
+			hashes := strings.Count(s[i:i+start], "#")
+			end := strings.Index(s[i+start:], "\""+strings.Repeat("#", hashes))
+			if end < 0 {
+				blank(i, len(s))
+				return string(b)
+			}
+			j := i + start + end + 1 + hashes
+			blank(i, j)
+			i = j
+		case s[i] == '"':
+			j := i + 1
+			for j < len(s) && s[j] != '"' {
+				if s[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			blank(i, j+1)
+			i = j + 1
+		case s[i] == '\'':
+			// A character literal, not a lifetime: an escape, or one
+			// character and the closing quote.
+			if strings.HasPrefix(s[i+1:], "\\") {
+				if end := strings.IndexByte(s[i+3:], '\''); end >= 0 {
+					blank(i, i+3+end+1)
+					i += 3 + end + 1
+					continue
+				}
+			} else if _, size := utf8.DecodeRuneInString(s[i+1:]); size > 0 && i+1+size < len(s) && s[i+1+size] == '\'' {
+				blank(i, i+2+size)
+				i += 2 + size
 				continue
 			}
-			if strings.HasPrefix(t, "mod ") || strings.HasPrefix(t, "pub mod ") || strings.HasPrefix(t, "pub(crate) mod ") {
-				return i + 1
-			}
-			break
+			i++
+		default:
+			i++
 		}
+	}
+	return string(b)
+}
+
+// rawStringStart returns the length of the opening of a raw string at the
+// start of s, r#" or br##" and the like, or 0 when s does not start one.
+func rawStringStart(s string) int {
+	i := 1
+	if strings.HasPrefix(s, "br") {
+		i = 2
+	}
+	for i < len(s) && s[i] == '#' {
+		i++
+	}
+	if i < len(s) && s[i] == '"' {
+		return i + 1
 	}
 	return 0
 }

@@ -590,7 +590,8 @@ var skipPathCache sync.Map // pattern → *regexp.Regexp (nil when empty)
 
 // skipPathRegexp compiles a secrets.skip_paths pattern. * and ? stay inside
 // one path segment, ** crosses segments, and a pattern with no slash
-// matches the last segment.
+// matches the last segment, which for a file in an archive starts after the
+// "!".
 func skipPathRegexp(pat string) *regexp.Regexp {
 	if pat == "" {
 		return nil
@@ -602,7 +603,7 @@ func skipPathRegexp(pat string) *regexp.Regexp {
 	if strings.Contains(pat, "/") {
 		b.WriteString("^")
 	} else {
-		b.WriteString("(?:^|/)")
+		b.WriteString("(?:^|[/!])")
 	}
 	body := strings.TrimPrefix(pat, "/")
 	for i := 0; i < len(body); i++ {

@@ -375,25 +375,43 @@ func TestWalkArchive_NestedZipSharesTheTotal(t *testing.T) {
 
 // A V7 tar file has no "ustar" magic; its header checksum makes it a tar file.
 func TestWalkArchive_V7Tar(t *testing.T) {
-	data := buildTar(t, false, tarFile{name: "app.properties", data: "k=v\n"})
-	// Clear the magic and the version, and write the checksum again.
-	for i := 257; i < 265; i++ {
-		data[i] = 0
-	}
-	for i := 148; i < 156; i++ {
-		data[i] = ' '
-	}
-	sum := 0
-	for _, c := range data[:512] {
-		sum += int(c)
-	}
-	copy(data[148:], fmt.Sprintf("%06o\x00 ", sum))
-	if _, err := tar.NewReader(bytes.NewReader(data)).Next(); err != nil {
-		t.Fatalf("premise broken: archive/tar does not read the V7 header: %v", err)
-	}
-	got, unread, err := walkAll(t, "a.tar", data, roomy)
-	if err != nil || unread != 0 || strings.Join(got, "|") != "app.properties=k=v\n" {
-		t.Errorf("files = %q, unread %d, err %v", got, unread, err)
+	// A name with a byte of 0x80 and up makes the signed and the unsigned
+	// sum differ; old writers wrote the signed one.
+	for _, c := range []struct {
+		name   string
+		signed bool
+	}{{"app.properties", false}, {"caf\xe9.properties", false}, {"caf\xe9.properties", true}} {
+		// archive/tar writes a name that is not ASCII in a PAX header, so the
+		// byte goes into the V7 header by hand.
+		data := buildTar(t, false, tarFile{name: strings.ReplaceAll(c.name, "\xe9", "e"), data: "k=v\n"})
+		copy(data, c.name)
+		// Clear the magic and the version, and write the checksum again.
+		for i := 257; i < 265; i++ {
+			data[i] = 0
+		}
+		for i := 148; i < 156; i++ {
+			data[i] = ' '
+		}
+		var unsigned, signed int64
+		for _, b := range data[:512] {
+			unsigned += int64(b)
+			signed += int64(int8(b))
+		}
+		sum := unsigned
+		if c.signed {
+			sum = signed
+		}
+		if c.name != "app.properties" && signed == unsigned {
+			t.Fatalf("premise broken: %q gives one sum", c.name)
+		}
+		copy(data[148:], fmt.Sprintf("%06o\x00 ", sum))
+		if _, err := tar.NewReader(bytes.NewReader(data)).Next(); err != nil {
+			t.Fatalf("premise broken: archive/tar does not read the V7 header of %q (signed %v): %v", c.name, c.signed, err)
+		}
+		got, unread, err := walkAll(t, "a.tar", data, roomy)
+		if err != nil || unread != 0 || strings.Join(got, "|") != c.name+"=k=v\n" {
+			t.Errorf("%q (signed %v): files = %q, unread %d, err %v", c.name, c.signed, got, unread, err)
+		}
 	}
 	if OpensAsArchive([]byte(strings.Repeat("password: x\n", 64))) {
 		t.Error("text of 512 bytes and more opens as an archive")

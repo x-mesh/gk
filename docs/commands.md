@@ -3950,7 +3950,7 @@ The status annotates the finding. It does not remove the finding or change its s
 
 #### gk rules
 
-gk adds these rules to the gitleaks ruleset. They find passwords that are often short or simple, so the gitleaks entropy limit lets them through. A value that stands for a password is not reported: a word such as `changeme`, a mask, a variable reference such as `${DB_PASSWORD}` or `$DB_PASSWORD`, a template field such as `{password}`, an environment variable name, a property path such as `process.env.DB_PASSWORD`, or a path.
+gk adds these rules to the gitleaks ruleset. They find passwords that are often short or simple, so the gitleaks entropy limit lets them through. A value that stands for a password is not reported: a word such as `changeme`, a mask, a variable reference such as `${DB_PASSWORD}` or `$DB_PASSWORD`, a template field such as `{password}`, an environment variable name, a property path such as `process.env.DB_PASSWORD`, a path, or a stock test value such as `hunter2`. `gk-url-credential` also skips a URL whose host is reserved for examples: `example.com`, `example.org`, `example.net`, and the `.example`, `.test`, and `.invalid` names (RFC 2606).
 
 | Rule | Finds |
 |------|-------|
@@ -3962,7 +3962,7 @@ gk adds these rules to the gitleaks ruleset. They find passwords that are often 
 
 In a YAML file, `gk-service-password` also reads a `password` key with the keys of its parents in front, so `password` under `spring:` and `datasource:` counts as `spring.datasource.password`. With `--staged` and `--history`, a patch shows only the changed lines. If a parent key is above the changed lines, the scan reads the full file from git to find it. It does not read a file larger than 4 MiB or a file that is not in the repository, for example in a partial clone. For such files, the report has one `info` violation with the count.
 
-To turn off a rule that gives false positives in your repository, list its ID in [`secrets.disable_rules`](config.md#secretsdisable_rules). The scan then adds one `info` violation that counts the dropped findings.
+To turn off a rule that gives false positives in your repository, list its ID in [`secrets.disable_rules`](config.md#secretsdisable_rules). To leave out files, such as vendored bundles, list their paths in [`secrets.skip_paths`](config.md#secretsskip_paths). The scan then adds one `info` violation that counts the dropped findings.
 
 These rules were measured on 143 local repositories before release. In a random sample of up to 50 findings for each rule, 90% or more of the values had the form of a real credential. Test and default credentials, such as `postgres:postgres`, count as credentials.
 
@@ -3974,7 +3974,7 @@ To drop one of these findings, add its fingerprint to `.gitleaksignore`. The fin
 
 #### gk push and gk ship
 
-`gk push` and `gk ship` scan the commits that they publish with the same built-in ruleset and gk rules. They read the YAML parent keys as `--staged` does. They skip test files, for example `*_test.go`, and files whose names contain `test`, `mock`, `fake`, `fixture`, `example`, `redact`, `sample`, `stub`, or `dummy`, because such files hold fake secrets on purpose. They do not open archives, and they do not read UTF-16 files. A finding stops the push. `--no-verify` (or `--skip-scan` for `gk push`) skips the scan. They also follow `secrets.disable_rules`, and they apply your own patterns from [`push.secret_patterns`](config.md#pushsecret_patterns).
+`gk push` and `gk ship` scan the commits that they publish with the same built-in ruleset and gk rules. They read the YAML parent keys as `--staged` does. They skip test files, for example `*_test.go`, and files whose names contain `test`, `mock`, `fake`, `fixture`, `example`, `redact`, `sample`, `stub`, or `dummy`, because such files hold fake secrets on purpose. A Rust file keeps its unit tests in the file itself, so they also skip the lines of a Rust file from the `#[cfg(test)]` that opens a test module to the end of the file. Clippy's `items_after_test_module` keeps that module last. They do not open archives, and they do not read UTF-16 files. A finding stops the push. `--no-verify` (or `--skip-scan` for `gk push`) skips the scan. They also follow `secrets.disable_rules` and [`secrets.skip_paths`](config.md#secretsskip_paths), and they apply your own patterns from [`push.secret_patterns`](config.md#pushsecret_patterns).
 
 #### Examples
 

@@ -63,7 +63,7 @@ func isYAML(p string) bool {
 // The lines keep their line numbers. A hunk of a patch starts at its first
 // added line, so a parent above the hunk is not known.
 func yamlPaths(f fileDiff) fileDiff {
-	out := fileDiff{path: f.path}
+	out := fileDiff{path: f.path, commit: f.commit}
 	type parent struct {
 		indent int
 		key    string
@@ -124,15 +124,62 @@ func opensBlock(value string) bool {
 	return true
 }
 
+// yamlParentsAbove reports whether a parent key of a pass word key in f may
+// sit above a hunk: a hunk mentions pass or pwd and does not start at the
+// first line of the file.
+func yamlParentsAbove(f fileDiff) bool {
+	for _, h := range f.hunks {
+		if len(h.numbers) > 0 && h.numbers[0] > 1 && (strings.Contains(h.lower, "pass") || strings.Contains(h.lower, "pwd")) {
+			return true
+		}
+	}
+	return false
+}
+
+// yamlPathsInContent is yamlPaths over the whole post-image content of f,
+// keeping only the lines that f adds.
+func yamlPathsInContent(f fileDiff, content string) fileDiff {
+	added := map[int]bool{}
+	for _, h := range f.hunks {
+		for _, n := range h.numbers {
+			added[n] = true
+		}
+	}
+	whole := wholeFile(f.path, content)
+	whole.commit = f.commit
+	out := fileDiff{path: f.path, commit: f.commit}
+	for _, h := range yamlPaths(whole).hunks {
+		var kept hunk
+		for i, n := range h.numbers {
+			if added[n] {
+				kept.lines = append(kept.lines, h.lines[i])
+				kept.numbers = append(kept.numbers, n)
+			}
+		}
+		if len(kept.lines) > 0 {
+			kept.joined = strings.Join(kept.lines, "\n")
+			kept.lower = strings.ToLower(kept.joined)
+			out.hunks = append(out.hunks, kept)
+		}
+	}
+	return out
+}
+
 // withYAMLPaths adds the hits of the gk rules on the key paths of a YAML
 // file. The gitleaks rules do not see these lines, so their findings stay
 // as gitleaks reports them. A hit that the plain line already gave is not
-// added twice.
-func (e *engine) withYAMLPaths(f fileDiff, hs []hit) []hit {
+// added twice. When a parent key may sit above a hunk, blob gives the
+// post-image of the file to read the parents from.
+func (e *engine) withYAMLPaths(f fileDiff, hs []hit, blob BlobFunc) []hit {
 	if e.gkRules == 0 || !isYAML(f.path) {
 		return hs
 	}
 	flat := yamlPaths(f)
+	if blob != nil && f.blob != "" && yamlParentsAbove(f) {
+		if content, ok := blob(f.blob); ok {
+			flat = yamlPathsInContent(f, content)
+		}
+	}
 	if len(flat.hunks) == 0 {
 		return hs
 	}

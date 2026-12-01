@@ -652,6 +652,62 @@ Custom release workflows can add idempotent `ship.prepare`, `ship.artifact`, and
 
 ---
 
+### `secrets.disable_rules`
+
+| | |
+|-|-|
+| Type | list of rule IDs |
+| Default | `[]` |
+
+Turn off secret rules by their ID, such as `gk-generic-password` or `github-pat`. `gk guard check`, `gk push`, `gk ship`, and the secret gate of `gk commit` with AI drop the findings of these rules. `gk guard check` adds one `info` violation that counts the dropped findings, and `gk push` and `gk ship` print a note. Thus a rule that you turn off does not make a scan look clean. An ID that matches no rule has no effect. Use this setting for a rule that gives false positives in your repository. To allow one line, use a `gitleaks:allow` comment instead.
+
+```bash
+gk config set --local secrets.disable_rules+= gk-generic-password
+```
+
+```yaml
+secrets:
+  disable_rules: [gk-generic-password]
+```
+
+See [`gk guard check`](commands.md#gk-rules) for the rule IDs that gk adds.
+
+---
+
+### `secrets.scan_beside_gitleaks`
+
+| | |
+|-|-|
+| Type | bool |
+| Default | `true` |
+| Env | `GK_SECRETS_SCAN_BESIDE_GITLEAKS` |
+
+If a repository has a gitleaks config, `gk guard check` runs the gitleaks binary. With `true`, gk also scans the same scope with the rules that it adds to gitleaks, and it scans the files in archives, because gitleaks does not do these. With `false`, only gitleaks scans. Set `false` if the repository keeps its allowlists in `.gitleaks.toml` and you want only those to apply.
+
+```yaml
+secrets:
+  scan_beside_gitleaks: false
+```
+
+---
+
+### `push.secret_patterns`
+
+| | |
+|-|-|
+| Type | list of regular expressions |
+| Default | `[]` |
+
+Add your own patterns to the secret scan of `gk push` and `gk ship`. The scan applies each pattern to the added lines outside test files. A finding has the kind `custom-` and the first 12 characters of its pattern. If the pattern has a capture group, the finding masks the last group that matched. If a pattern is not a valid Go regular expression, the push stops and names it.
+
+```yaml
+push:
+  secret_patterns:
+    - 'CORP-\d{4}-[A-Z]{2}'
+```
+
+---
+
 ### `ai.assist`
 
 | | |

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +17,15 @@ import (
 	"github.com/x-mesh/gk/internal/git"
 	"github.com/x-mesh/gk/internal/secrets"
 	"github.com/x-mesh/gk/internal/testutil"
+)
+
+// Push scan fixtures are assembled at runtime so this file does not trip
+// secret scanners. They use the real formats: an AWS key ID is base32, and a
+// token made of the alphabet in order is a gitleaks stopword.
+var (
+	pushAWSKey   = "AKIA" + "QYLPMN5HHHFPZAM2"
+	pushGHToken  = "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	pushGHToken2 = "ghp_" + "Rk2v8LmQ7tZp3XcN9bYw4HdJ6sFa1GeKuT0o"
 )
 
 // TestPushReport guards the post-push output policy, including the codex P2
@@ -404,15 +414,8 @@ func TestScanCommitsToPush_Finds(t *testing.T) {
 		Responses: map[string]git.FakeResponse{
 			"rev-parse --verify origin/main^{commit}": {ExitCode: 128, Stderr: "unknown revision"},
 			strings.Join(pushHistoryArgs("origin"), " "): {
-				Stdout: `commit abc123
-Author: gk-test <test@example.com>
-
-    oops: leaked key
-
-diff --git a/config.go b/config.go
-+++ b/config.go
-+AWS_KEY=AKIA1234567890ABCDEF
-`,
+				Stdout: "commit abc123\nAuthor: gk-test <test@example.com>\n\n    oops: leaked key\n\n" +
+					"diff --git a/config.go b/config.go\n+++ b/config.go\n@@ -0,0 +1 @@\n+AWS_KEY=" + pushAWSKey + "\n",
 			},
 		},
 	}
@@ -426,7 +429,7 @@ diff --git a/config.go b/config.go
 	}
 	found := false
 	for _, f := range findings {
-		if f.Kind == "aws-access-key" {
+		if f.Kind == "aws-access-token" {
 			found = true
 			if f.File != "config.go" {
 				t.Errorf("expected finding to name file config.go, got %q", f.File)
@@ -438,7 +441,7 @@ diff --git a/config.go b/config.go
 		}
 	}
 	if !found {
-		t.Errorf("expected aws-access-key finding, got %v", findings)
+		t.Errorf("expected aws-access-token finding, got %v", findings)
 	}
 }
 
@@ -499,7 +502,7 @@ func TestScanCommitsToPush_NetDiffFileLine(t *testing.T) {
 			"--- a/f.rs\n+++ b/f.rs\n" +
 			"@@ -3,2 +8,3 @@\n" +
 			" ctx\n" +
-			"+let gh = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\";\n"},
+			"+let gh = \"" + pushGHToken + "\";\n"},
 	}}
 	findings, err := scanCommitsToPush(context.Background(), fake, "origin", "origin/main")
 	if err != nil {
@@ -518,7 +521,7 @@ func TestScanCommitsToPush_NetDiffFileLine(t *testing.T) {
 // removed in a later one, yet `git push` still publishes both commits, leaving
 // the secret in history. The remote-reachability history pass must surface it.
 func TestScanCommitsToPush_AddThenRemoveInHistory(t *testing.T) {
-	const gh = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	gh := pushGHToken
 	fake := &git.FakeRunner{Responses: map[string]git.FakeResponse{
 		// Net diff cancels out — nothing survives into HEAD.
 		strings.Join(pushNetDiffArgs("origin/main"), " "): {Stdout: ""},
@@ -536,8 +539,8 @@ func TestScanCommitsToPush_AddThenRemoveInHistory(t *testing.T) {
 	if len(findings) != 1 {
 		t.Fatalf("want 1 finding from the history pass, got %d: %+v", len(findings), findings)
 	}
-	if findings[0].Kind != "github-token" {
-		t.Errorf("Kind = %q, want github-token", findings[0].Kind)
+	if findings[0].Kind != "github-pat" {
+		t.Errorf("Kind = %q, want github-pat", findings[0].Kind)
 	}
 }
 
@@ -546,7 +549,7 @@ func TestScanCommitsToPush_AddThenRemoveInHistory(t *testing.T) {
 // the per-commit history pass (drifted line) — is reported once, taking the
 // net diff's HEAD-anchored line number.
 func TestScanCommitsToPush_MergesDuplicateAcrossPasses(t *testing.T) {
-	const gh = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	gh := pushGHToken
 	fake := &git.FakeRunner{Responses: map[string]git.FakeResponse{
 		strings.Join(pushNetDiffArgs("origin/main"), " "): {Stdout: "diff --git a/f.go b/f.go\n" +
 			"--- a/f.go\n+++ b/f.go\n" +
@@ -610,7 +613,7 @@ func TestPush_BlocksOnSecret(t *testing.T) {
 	repo := testutil.NewRepo(t)
 
 	// Write a file containing an AWS access key
-	repo.WriteFile("secrets.env", "AWS_KEY=AKIA1234567890ABCDEF\n")
+	repo.WriteFile("secrets.env", "AWS_KEY="+pushAWSKey+"\n")
 	repo.Commit("feat: add secrets file")
 
 	// Build a push command targeting the test repo's ExecRunner
@@ -645,7 +648,7 @@ func TestPush_BlocksOnSecret(t *testing.T) {
 		Responses: map[string]git.FakeResponse{
 			"rev-parse --verify origin/main^{commit}": {ExitCode: 128, Stderr: "unknown"},
 			strings.Join(pushHistoryArgs("origin"), " "): {
-				Stdout: "AWS_KEY=AKIA1234567890ABCDEF\n",
+				Stdout: "diff --git a/s.env b/s.env\n+++ b/s.env\n@@ -0,0 +1 @@\n+AWS_KEY=" + pushAWSKey + "\n",
 			},
 			"symbolic-ref --short HEAD": {Stdout: "main\n"},
 		},
@@ -798,24 +801,19 @@ func TestPush_ProtectedForceWrongConfirm(t *testing.T) {
 //     fixtures (added to verify pattern detection) blocked every release
 //     that touched the secret-scanner tests.
 func TestScanDiffAdditions_SkipsTestFilesAndRemovals(t *testing.T) {
-	diff := `commit deadbeef
-diff --git a/internal/secrets/patterns_test.go b/internal/secrets/patterns_test.go
-+++ b/internal/secrets/patterns_test.go
-@@ -10,3 +10,4 @@
-+    input: "AKIA1234567890ABCDEF",
-+    wantFound: true,
-diff --git a/src/config.go b/src/config.go
-+++ b/src/config.go
-@@ -5,2 +5,3 @@
--    api_key = "OLD_REMOVED_SECRET_VALUE"
-+    api_key = "AKIA1234567890ABCDEF"
-`
+	diff := "commit deadbeef\n" +
+		"diff --git a/internal/secrets/patterns_test.go b/internal/secrets/patterns_test.go\n" +
+		"+++ b/internal/secrets/patterns_test.go\n@@ -10,3 +10,4 @@\n" +
+		"+    input: \"" + pushAWSKey + "\",\n+    wantFound: true,\n" +
+		"diff --git a/src/config.go b/src/config.go\n+++ b/src/config.go\n@@ -5,2 +5,3 @@\n" +
+		"-    api_key = \"OLD_REMOVED_SECRET_VALUE\"\n" +
+		"+    api_key = \"" + pushAWSKey + "\"\n"
 	findings := scanDiffAdditions(diff)
 	if len(findings) != 1 {
 		t.Fatalf("want 1 finding (only the +api_key in src/config.go), got %d: %+v", len(findings), findings)
 	}
-	if findings[0].Kind != "aws-access-key" {
-		t.Errorf("want aws-access-key, got %s", findings[0].Kind)
+	if findings[0].Kind != "aws-access-token" {
+		t.Errorf("want aws-access-token, got %s", findings[0].Kind)
 	}
 }
 
@@ -843,24 +841,16 @@ index abc..def
 // added token sits on file line 218 — not wherever it happens to land in the
 // accumulated diff.
 func TestScanDiffAdditions_FileLineFromHunkHeader(t *testing.T) {
-	diff := `commit deadbeef
-diff --git a/src/app.rs b/src/app.rs
-index abc..def 100644
---- a/src/app.rs
-+++ b/src/app.rs
-@@ -215,3 +215,4 @@ fn main() {
- ctx a
- ctx b
- ctx c
-+let gh = "ghp_abcdefghij1234567890ABCDEFGHIJ123456";
-`
+	diff := "commit deadbeef\ndiff --git a/src/app.rs b/src/app.rs\nindex abc..def 100644\n" +
+		"--- a/src/app.rs\n+++ b/src/app.rs\n@@ -215,3 +215,4 @@ fn main() {\n" +
+		" ctx a\n ctx b\n ctx c\n+let gh = \"" + pushGHToken + "\";\n"
 	findings := scanDiffAdditions(diff)
 	if len(findings) != 1 {
 		t.Fatalf("want 1 finding, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
-	if f.Kind != "github-token" {
-		t.Errorf("Kind = %q, want github-token", f.Kind)
+	if f.Kind != "github-pat" {
+		t.Errorf("Kind = %q, want github-pat", f.Kind)
 	}
 	if f.FileLine != 218 {
 		t.Errorf("FileLine = %d, want 218 (hunk +215 + 3 context lines)", f.FileLine)
@@ -878,7 +868,7 @@ func TestScanDiffAdditions_VerboseContext(t *testing.T) {
 		"--- a/src/app.rs\n+++ b/src/app.rs\n" +
 		"@@ -10,3 +10,4 @@\n" +
 		" fn main() {\n" +
-		"+    let gh = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\";\n" +
+		"+    let gh = \"" + pushGHToken + "\";\n" +
 		"     init();\n"
 	findings := scanDiffAdditions(diff)
 	if len(findings) != 1 {
@@ -902,7 +892,7 @@ func TestScanDiffAdditions_ContextStopsAtHunkEdge(t *testing.T) {
 	diff := "diff --git a/src/app.rs b/src/app.rs\n" +
 		"--- a/src/app.rs\n+++ b/src/app.rs\n" +
 		"@@ -5,1 +5,2 @@\n" +
-		"+gh = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\"\n" +
+		"+gh = \"" + pushGHToken + "\"\n" +
 		" below\n"
 	findings := scanDiffAdditions(diff)
 	if len(findings) != 1 {
@@ -921,16 +911,9 @@ func TestScanDiffAdditions_ContextStopsAtHunkEdge(t *testing.T) {
 // counter resets per hunk: a second hunk far down the file must report its own
 // line, not one accumulated from the first hunk's length.
 func TestScanDiffAdditions_FileLineAcrossMultipleHunks(t *testing.T) {
-	diff := `diff --git a/src/app.rs b/src/app.rs
---- a/src/app.rs
-+++ b/src/app.rs
-@@ -3,2 +3,3 @@
- ctx
-+let early = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-@@ -400,1 +401,2 @@
- ctx
-+let late = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-`
+	diff := "diff --git a/src/app.rs b/src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n" +
+		"@@ -3,2 +3,3 @@\n ctx\n+let early = \"" + pushGHToken + "\"\n" +
+		"@@ -400,1 +401,2 @@\n ctx\n+let late = \"" + pushGHToken2 + "\"\n"
 	findings := scanDiffAdditions(diff)
 	if len(findings) != 2 {
 		t.Fatalf("want 2 findings, got %d: %+v", len(findings), findings)
@@ -940,6 +923,71 @@ func TestScanDiffAdditions_FileLineAcrossMultipleHunks(t *testing.T) {
 	}
 	if got := findings[1].FileLine; got != 402 {
 		t.Errorf("second finding FileLine = %d, want 402 (hunk +401 + 1 context)", got)
+	}
+}
+
+// pushDiff wraps added lines in the patch of one new file.
+func pushDiff(path string, lines ...string) string {
+	var b strings.Builder
+	b.WriteString("diff --git a/" + path + " b/" + path + "\n--- /dev/null\n+++ b/" + path + "\n")
+	b.WriteString("@@ -0,0 +1," + strconv.Itoa(len(lines)) + " @@\n")
+	for _, l := range lines {
+		b.WriteString("+" + l + "\n")
+	}
+	return b.String()
+}
+
+// Push and ship used to scan with eight patterns of their own. Each kind they
+// caught must still block a push now that they scan with the embedded
+// ruleset. Values are assembled at runtime.
+func TestScanDiffAdditions_KeepsTheOldPatternKinds(t *testing.T) {
+	pemBody := "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n" +
+		"VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK"
+	cases := map[string][]string{
+		"aws-access-key": {"AWS_ACCESS_KEY_ID=" + pushAWSKey},
+		"aws-secret-key": {`aws_secret_access_key = "` + "q8Kd2vXz7NwLp4Rt" + "9YbHs3Jm6GcFa1Ue5WiQo0Tn" + `"`},
+		"github-token":   {"GH=" + pushGHToken},
+		"github-fine": {"GH=github_pat_" + "11ABCDE2Q0" + "xR7mK3pL9vT2wZ8nB5cJ1hF4dG6sY0aQ_" +
+			"uE3iO7kM2lN9bV5cX1zA8sD4fG6hJ0kL3qW7eR2tY9uI5oP1aS8dF4gH"},
+		"slack-token xoxb": {"SLACK=xoxb-" + "2841650937-4815162342108-" + "Qw7Er2Ty9Ui4Op1As6Df3Gh"},
+		"slack-token xoxp": {"SLACK=xoxp-" + "2841650937-4815162342108-" + "4815162342108-" + "a7f3c9e1b5d2f8a4c6e0b9d3f7a1c5e2"},
+		"slack-token xoxa": {"SLACK=xoxa-2-" + "Kq8Wm3Zr7Tp1Vx5Ny9Bc4Hd2"},
+		"openai-key":       {"OPENAI=sk-" + "Zr4Kq8Wm3Np7Vx1Tb5Yc" + "T3BlbkFJ" + "Hd2Lf6Gs9Ja3Qe7Ru1Wo"},
+		"private-key":      {"-----BEGIN RSA PRIVATE KEY-----", pemBody[:64], pemBody[65:], "-----END RSA PRIVATE KEY-----"},
+		"generic-secret":   {`password = "` + "Vb7Nm2Qx9Lk4Jh8Gf3Ds6Az1" + `"`},
+	}
+	for name, lines := range cases {
+		t.Run(name, func(t *testing.T) {
+			if fs := scanDiffAdditions(pushDiff("app/config.txt", lines...)); len(fs) == 0 {
+				t.Errorf("%s no longer blocks a push", name)
+			}
+		})
+	}
+}
+
+// Each of these was pushed without a warning while `gk guard check` reported
+// it: the old scanner had no rule for the first three, and dropped the token
+// on a line that holds the word "your" as example data. A token after an
+// added line that starts with "++ " was lost when the line read as a file
+// header.
+func TestScanDiffAdditions_BlocksWhatGuardReports(t *testing.T) {
+	cases := map[string]struct {
+		lines []string
+		kind  string
+	}{
+		"stripe key":          {[]string{`stripe = "sk_live_` + "51Hq8Zr4Kq8Wm3Np7Vx1Tb5Yc" + `"`}, "stripe-access-token"},
+		"slack webhook":       {[]string{"https://hooks.slack.com/services/" + "T0K8F3M2Q/B7R4N9P1X/" + "Zr4Kq8Wm3Np7Vx1Tb5YcHd2L"}, "slack-webhook-url"},
+		"service password":    {[]string{"DB_PASS=Summer2026aa"}, "gk-service-password"},
+		"token beside 'your'": {[]string{"your token: " + pushGHToken}, "github-pat"},
+		"after a ++ line":     {[]string{"notes", "++ /dev/null", "token: " + pushGHToken}, "github-pat"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			fs := scanDiffAdditions(pushDiff("app/settings.env", c.lines...))
+			if len(fs) == 0 || fs[0].Kind != c.kind || fs[0].File != "app/settings.env" {
+				t.Errorf("findings = %+v, want %s in app/settings.env", fs, c.kind)
+			}
+		})
 	}
 }
 
@@ -956,7 +1004,7 @@ func TestScanCommitsToPush_ScansAMergedBranchWithNoNetChange(t *testing.T) {
 	repo.CreateBranch("side")
 	repo.Checkout("side")
 	// Assembled at runtime so this file does not trip secret scanners.
-	repo.WriteFile("leak.env", "AWS_KEY=AKIA"+"1234567890ABCDEF\n")
+	repo.WriteFile("leak.env", "AWS_KEY="+pushAWSKey+"\n")
 	repo.Commit("feat: add key")
 	repo.RunGit("rm", "-q", "leak.env")
 	repo.Commit("fix: remove key")
@@ -967,7 +1015,7 @@ func TestScanCommitsToPush_ScansAMergedBranchWithNoNetChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if len(findings) != 1 || findings[0].File != "leak.env" || findings[0].Kind != "aws-access-key" {
+	if len(findings) != 1 || findings[0].File != "leak.env" || findings[0].Kind != "aws-access-token" {
 		t.Fatalf("want the key in leak.env from the merged branch, got %+v", findings)
 	}
 }
@@ -976,10 +1024,69 @@ func TestScanCommitsToPush_ScansAMergedBranchWithNoNetChange(t *testing.T) {
 func TestPushScanArgs_LeaveOutArchives(t *testing.T) {
 	for _, args := range [][]string{pushHistoryArgs("origin"), pushNetDiffArgs("origin/main")} {
 		joined := strings.Join(args, " ")
-		for _, ext := range secrets.ZipArchiveExts {
+		for _, ext := range secrets.ArchiveExts {
 			if !strings.Contains(joined, " -- ") || !strings.Contains(joined, ":(top,exclude,glob,icase)**/*"+ext) {
 				t.Errorf("%q must leave out %s files", joined, ext)
 			}
 		}
+	}
+}
+
+// A password added under an existing YAML block names its service only in
+// the parent keys above the hunk; push reads the post-image to find them.
+func TestScanCommitsToPush_YAMLParentsAboveTheHunk(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skip integration test in short mode")
+	}
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("application.yml", "spring:\n  datasource:\n    url: jdbc:mysql://db:3306/app\n")
+	repo.Commit("seed")
+	repo.WriteFile("application.yml", "spring:\n  datasource:\n    url: jdbc:mysql://db:3306/app\n    password: "+"Zk8q"+"Lm2xR7\n")
+	repo.Commit("add password")
+
+	findings, err := scanCommitsToPush(context.Background(), &git.ExecRunner{Dir: repo.Dir}, "origin", "")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(findings) != 1 || findings[0].Kind != "gk-service-password" || findings[0].Location() != "application.yml:4" {
+		t.Fatalf("want gk-service-password at application.yml:4, got %+v", findings)
+	}
+}
+
+// secrets.disable_rules drops a rule's findings from the push scan and
+// counts them; push.secret_patterns adds the user's patterns to the added
+// lines outside test files, and a pattern that does not compile stops the
+// push.
+func TestScanCommitsToPush_Config(t *testing.T) {
+	diff := pushDiff("app/settings.env", "DB_PASS=Summer2026aa", "token: "+pushGHToken, "corp_id = CORP-4471-ZQ") +
+		pushDiff("app/settings_test.go", "corp_id = CORP-9999-XX")
+	fake := &git.FakeRunner{Responses: map[string]git.FakeResponse{
+		strings.Join(pushNetDiffArgs("origin/main"), " "): {Stdout: diff},
+		strings.Join(pushHistoryArgs("origin"), " "):      {Stdout: ""},
+	}}
+	cfg := config.Defaults()
+	cfg.Secrets.DisableRules = []string{"gk-service-password"}
+	cfg.Push.SecretPatterns = []string{`CORP-\d{4}-[A-Z]{2}`}
+	opts, err := pushScanOptionsFrom(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, dropped, err := scanCommitsToPushWith(context.Background(), fake, "origin", "origin/main", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range findings {
+		got = append(got, f.Kind+"@"+f.Location())
+	}
+	slices.Sort(got)
+	want := []string{"custom-CORP-\\d{4}-[@app/settings.env:3", "github-pat@app/settings.env:2"}
+	if !slices.Equal(got, want) || dropped != 1 {
+		t.Errorf("findings %v, dropped %d; want %v, dropped 1", got, dropped, want)
+	}
+
+	cfg.Push.SecretPatterns = []string{"(unclosed"}
+	if _, err := pushScanOptionsFrom(&cfg); err == nil || !strings.Contains(err.Error(), "push.secret_patterns") {
+		t.Errorf("err = %v, want the invalid pattern named", err)
 	}
 }

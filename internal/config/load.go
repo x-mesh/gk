@@ -207,6 +207,8 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	// GK_PROMOTE_AUTOSTASH / GK_LAND_AUTOSTASH.
 	v.SetDefault("promote.autostash", defaults.Promote.Autostash)
 	v.SetDefault("land.autostash", defaults.Land.Autostash)
+	// → GK_SECRETS_SCAN_BESIDE_GITLEAKS, so a CI job can turn it off.
+	v.SetDefault("secrets.scan_beside_gitleaks", defaults.Secrets.ScanBesideGitleaks)
 
 	// --- 2. Global config: $XDG_CONFIG_HOME/gk/config.yaml ---
 	globalDir := xdgConfigDir()

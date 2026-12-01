@@ -117,6 +117,9 @@ func TestScanFile_ArchivePathAllowlist(t *testing.T) {
 		"app.jar!BOOT-INF/classes/package-lock.json": false,
 		"app.jar!BOOT-INF/classes/application.yml":   true,
 		"notes!node_modules/a.txt":                   true,
+		"app.ear!web.war!node_modules/pkg/index.js":  false,
+		"dist.tgz!lib/app.jar!package-lock.json":     false,
+		"app.ear!web.war!WEB-INF/classes/app.yml":    true,
 	} {
 		_, ok := find(ScanFile(path, content), "github-pat")
 		if ok != want {
@@ -178,6 +181,211 @@ func TestScanDiff_GitLogPatchesAreScannedPerCommit(t *testing.T) {
 		t.Errorf("second commit missed: %v", kinds(fs))
 	} else if b.Commit != "def" {
 		t.Errorf("github commit = %q, want def", b.Commit)
+	}
+}
+
+// An added line that starts with "++ " reads "+++ " in the patch. Inside a
+// hunk it is content: it must not end the hunk, and it must not change the
+// file's path. Gitleaks 8.30.1 in git mode reported the token in such a file.
+func TestScanDiff_AddedLineLikeAFileHeaderStaysInTheHunk(t *testing.T) {
+	const head = "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n"
+	token := "+token: " + githubPAT + "\n"
+	cases := map[string]struct {
+		hunk string
+		line int
+	}{
+		"added /dev/null":     {"@@ -0,0 +1,3 @@\n+notes\n+++ /dev/null\n" + token, 3},
+		"added skipped path":  {"@@ -0,0 +1,3 @@\n+notes\n+++ b/node_modules/x.js\n" + token, 3},
+		"removed header line": {"@@ -1,1 +1,2 @@\n+notes\n--- a/x\n" + token, 2},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, ok := find(ScanDiff(head+c.hunk), "github-pat")
+			if !ok {
+				t.Fatal("token after the header-like line was not scanned")
+			}
+			if f.File != "notes.txt" || f.FileLine != c.line {
+				t.Errorf("location = %s:%d, want notes.txt:%d", f.File, f.FileLine, c.line)
+			}
+		})
+	}
+}
+
+func TestScanDiff_HunkCountsAndMarkers(t *testing.T) {
+	cases := map[string]struct {
+		diff string
+		line int
+	}{
+		"counts left out": {
+			"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3 +3 @@\n-old\n+token: " + githubPAT + "\n",
+			3,
+		},
+		"no newline marker": {
+			"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,1 +1,2 @@\n x\n\\ No newline at end of file\n+token: " + githubPAT + "\n",
+			2,
+		},
+		"empty context line": {
+			"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@\n x\n\n+token: " + githubPAT + "\n",
+			3,
+		},
+		"second -U0 hunk": {
+			"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -2,0 +3 @@\n+x\n@@ -9,0 +11,2 @@\n+y\n+token: " + githubPAT + "\n",
+			12,
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, ok := find(ScanDiff(c.diff), "github-pat")
+			if !ok {
+				t.Fatal("token not found")
+			}
+			if f.FileLine != c.line {
+				t.Errorf("FileLine = %d, want %d", f.FileLine, c.line)
+			}
+		})
+	}
+}
+
+// A hunk header that claims more lines than follow must not swallow the next
+// file: its header cannot be a hunk line.
+func TestScanDiff_TruncatedHunkEndsAtTheNextHeader(t *testing.T) {
+	diff := "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1,9 @@\n+token: " + githubPAT + "\n" +
+		"diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+aws = \"" + awsKey + "\"\n" +
+		"commit def\n\ndiff --git a/c b/c\n--- a/c\n+++ b/c\n@@ -0,0 +1 @@\n+token: " + githubPAT + "\n"
+	var got []string
+	for _, f := range ScanDiff(diff) {
+		got = append(got, f.File+"@"+f.Commit)
+	}
+	if strings.Join(got, ",") != "a@,b@,c@def" {
+		t.Errorf("findings = %v, want a, b, and c in commit def", got)
+	}
+}
+
+func TestWalkDiff_Events(t *testing.T) {
+	diff := "commit abc\n\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -4,2 +4,2 @@\n ctx\n-old\n+new\n" +
+		"diff --git a/bin b/bin\nBinary files a/bin and b/bin differ\n"
+	var got []string
+	WalkDiff(diff, func(l DiffLine) {
+		got = append(got, fmt.Sprintf("%d:%s:%s:%d:%s", l.Op, l.Path, l.Commit, l.Line, l.Text))
+	})
+	want := []string{
+		"0:x:abc:0:", "1:x:abc:4:", "3:x:abc:4:ctx", "4:x:abc:5:old", "2:x:abc:5:new",
+		"0:bin:abc:0:",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("events =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// Each gk password rule reports the forms that the 2026-12-01 audit found
+// unreported, and leaves alone the placeholders, references, and prose that
+// a measurement on local repositories showed in their place. The values are
+// short or human-made, so generic-api-key does not report them.
+func TestGKPasswordRules(t *testing.T) {
+	pw, sym := "Summer"+"2026aa", "Tr0ub"+"4dor&3x!"
+	cases := []struct {
+		path, line, kind string
+		want             bool
+	}{
+		{"a.properties", "kafka.sasl.password=" + pw, "gk-service-password", true},
+		{"a.properties", "elasticsearch.password=" + pw, "gk-service-password", true},
+		{"a.properties", "sqlserver.password=" + pw, "gk-service-password", true},
+		{"a.properties", "admin_password=" + pw, "gk-service-password", true},
+		{"a.properties", "server.ssl.key-store-password=" + pw, "gk-service-password", true},
+		{"a.env", "GRAFANA_PASSWORD=your-grafana-password", "gk-service-password", false},
+		{"a.go", "cfg.KeyStorePass = DefaultKeyStorePass", "gk-service-password", false},
+		{"a.rs", "pub clickhouse_password: String,", "gk-service-password", false},
+		{"a.ts", "proxy.password = proxyConfig.password", "gk-service-password", false},
+
+		{"a.env", "DATABASE_URL=postgres://appuser:" + pw + "@db.internal:5432/app", "gk-url-credential", true},
+		{"a.env", "REPO=https://deploy:" + sym + "@artifacts.internal/repo", "gk-url-credential", true},
+		{"a.env", "REDIS_URL=redis://:" + pw + "@cache.internal:6379/0", "gk-url-credential", true},
+		{"a.env", "MONGO_URI=mongodb+srv://app:" + pw + "@cluster0.internal/app", "gk-url-credential", true},
+		{"a.md", "DATABASE_URL=postgresql://{user}:{password}@localhost/db", "gk-url-credential", false},
+		{"a.md", "https://registry.npmjs.org:443/@scope/pkg", "gk-url-credential", false},
+		{"a.env", "DATABASE_URL=postgres://app:${DB_PASSWORD}@db/app", "gk-url-credential", false},
+
+		{"a.properties", "spring.datasource.url=jdbc:mysql://db:3306/app?user=root&password=" + pw, "gk-connection-string-password", true},
+		{"a.config", "ConnectionString=Server=sql;Database=app;User Id=sa;Password=" + sym + ";", "gk-connection-string-password", true},
+		{"a.sh", `log "context: PWD=$(pwd) USER=$(id -un)"`, "gk-connection-string-password", false},
+		{"a.py", "load_key(data, password=None, backend=b)", "gk-connection-string-password", false},
+
+		{"a.sh", "sshpass -p " + pw + " ssh deploy@host", "gk-cli-password", true},
+		{"a.sh", "deploy --user admin --password " + pw, "gk-cli-password", true},
+		{"a.sh", "PGPASSWORD=" + pw + " psql -h db app", "gk-cli-password", true},
+		{"a.sh", "mysql -u root -p" + pw + " app", "gk-cli-password", true},
+		{".netrc", "machine artifacts.internal login deploy password " + pw, "gk-cli-password", true},
+		{"a.properties", `sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="u" password="` + pw + `";`, "gk-cli-password", true},
+		{"a.swift", "--password takes precedence over the environment", "gk-cli-password", false},
+		{"a.yml", `clickhouse-client --password \"$(cat /run/secrets/pw)\"`, "gk-cli-password", false},
+		{"a.sh", "mysql -h db -P3306 -u root app", "gk-cli-password", false},
+
+		{"a.yml", "password: " + pw, "gk-generic-password", true},
+		{"a.json", `{"password": "` + sym + `"}`, "gk-generic-password", true},
+		{"a.env", "PASSWORD=" + pw, "gk-generic-password", true},
+		{"a.py", "password = " + pw, "gk-generic-password", false},
+		{"a.yml", "grep -q -- '--- PASS: TestSched' sched.log", "gk-generic-password", false},
+		{"locales/de/common.json", `"password": "Passwort1",`, "gk-generic-password", false},
+		{"config/custom-environment-variables.json", `"password": "DB_PASSWORD",`, "gk-generic-password", false},
+		{"a.json", `"password: process.env.CLICKHOUSE_PASSWORD\n"`, "gk-generic-password", false},
+	}
+	for _, c := range cases {
+		var kinds []string
+		for _, f := range ScanFile(c.path, c.line+"\n") {
+			kinds = append(kinds, f.Kind)
+		}
+		if got := slices.Contains(kinds, c.kind); got != c.want {
+			t.Errorf("%s: %q: findings %v, want %s = %v", c.path, c.line, kinds, c.kind, c.want)
+		}
+	}
+}
+
+// gk-cli-password has a capture group for each form and no secretGroup: the
+// secret is the first group that matched, as gitleaks takes it, so it is the
+// password alone and the placeholder allowlist sees the password.
+func TestGKCLIPasswordSecretIsThePassword(t *testing.T) {
+	pw := "Summer" + "2026aa"
+	for _, line := range []string{
+		"sshpass -p " + pw + " ssh deploy@host",
+		"deploy --user admin --password " + pw,
+		"PGPASSWORD=" + pw + " psql -h db app",
+		"mysql -u root -p" + pw + " app",
+		"machine artifacts.internal login deploy password " + pw,
+		`sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="u" password="` + pw + `";`,
+	} {
+		var secrets []string
+		for _, f := range ScanFile("a.sh", line+"\n") {
+			if f.Kind == "gk-cli-password" {
+				secrets = append(secrets, f.Secret.Reveal())
+			}
+		}
+		if len(secrets) != 1 || secrets[0] != pw {
+			t.Errorf("%q: secrets %q, want %q", line, secrets, pw)
+		}
+	}
+	for _, line := range []string{"sshpass -p changeme ssh deploy@host", "PGPASSWORD=changeme psql", "mysql -u root -pchangeme app"} {
+		for _, f := range ScanFile("a.sh", line+"\n") {
+			if f.Kind == "gk-cli-password" {
+				t.Errorf("%q: reported a placeholder", line)
+			}
+		}
+	}
+}
+
+// A line that a specific rule reports is not reported again by the generic
+// gk rule, nor a value that generic-api-key already reports.
+func TestGKGenericPasswordIsShadowed(t *testing.T) {
+	high := "Xq7" + "Lm2Vb9Kt4Wz"
+	for name, c := range map[string]struct{ path, content, drop string }{
+		"service key path": {"a.yml", "db:\n  password: Summer" + "2026aa\n", "gk-generic-password"},
+		"generic-api-key":  {"a.env", "PASSWORD=" + high + "\n", "gk-generic-password"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := ScanFile(c.path, c.content)
+			if len(fs) != 1 || fs[0].Kind == c.drop {
+				t.Errorf("findings %v, want one that is not %s", kinds(fs), c.drop)
+			}
+		})
 	}
 }
 
@@ -634,7 +842,7 @@ func TestScan_PrivateKeyCarriesCandidate(t *testing.T) {
 // scan reads them. That drops nothing only while no path rule matches an
 // archive name.
 func TestNoPathRuleMatchesAnArchive(t *testing.T) {
-	for _, ext := range secrets.ZipArchiveExts {
+	for _, ext := range secrets.ArchiveExts {
 		for _, name := range []string{"app" + ext, "lib/app" + strings.ToUpper(ext)} {
 			for _, r := range get().rules {
 				if r.path != nil && r.path.MatchString(name) {
@@ -666,6 +874,15 @@ func TestScanDiff_ServicePassword(t *testing.T) {
 		{"SPRING_MAIL_PASSWORD=" + pw, true},
 		{"DB_PASS='ab$" + "cd#12'", true},
 		{"DB_PASS=abc" + "123 # comment", true},
+		// Real values that look like the placeholders and references the
+		// rule skips: all capitals, a word that ends in pass, a word that
+		// starts with my.
+		{"DB_PASS=ROOT" + "1234", true},
+		{"REDIS_PASSWORD=redis" + "pass", true},
+		{"DB_PASS=MySecret" + "Pw1", true},
+		{"DB_PASSWORD=DB_PASSWORD_FROM_VAULT", false},
+		{"DB_PASS=your-db-password", false},
+		{"db.password=DefaultDbPass", false},
 		{"sandbox_password=" + pw, false},
 		{"feedbackPassword=" + pw, false},
 		{"gmail_password=" + pw, false},

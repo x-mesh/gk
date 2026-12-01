@@ -1,6 +1,9 @@
 package rules
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/x-mesh/gk/internal/git"
 	"github.com/x-mesh/gk/internal/policy"
+	"github.com/x-mesh/gk/internal/scan"
 	"github.com/x-mesh/gk/internal/secrets"
 	"github.com/x-mesh/gk/internal/secrets/gitleaksrules"
 	"github.com/x-mesh/gk/internal/testutil"
@@ -174,8 +178,8 @@ func (failAfterRunner) Stream(_ context.Context, _ io.Reader, w io.Writer, _ ...
 
 func TestSecretPatternsRule_PatchStreamFailureFailsTheScan(t *testing.T) {
 	r := builtinRule(secrets.Finding{Kind: "k", File: "x", FileLine: 1})
-	found, err := r.scanPatch(context.Background(), failAfterRunner{}, nil, 0, 1, []string{"log", "-p"})
-	if err == nil || !strings.Contains(err.Error(), "exit 128") || found != nil {
+	res, err := r.scanPatch(context.Background(), failAfterRunner{}, nil, 0, 1, []string{"log", "-p"})
+	if found := res.findings; err == nil || !strings.Contains(err.Error(), "exit 128") || found != nil {
 		t.Errorf("scanPatch = %v, %v; want no findings and the git error", found, err)
 	}
 }
@@ -225,4 +229,449 @@ func TestSecretPatternsRule_HistoryMergeConflictResolutionSecret(t *testing.T) {
 	if !found {
 		t.Fatalf("want password from merge resolution; violations=%v", v)
 	}
+}
+
+// embeddedRule is the rule as `gk guard check` builds it, with the gitleaks
+// binary replaced by run.
+func embeddedRule(run func(context.Context, scan.GitleaksOptions) ([]scan.GitleaksFinding, error)) *SecretPatternsRule {
+	r := NewSecretPatternsRule()
+	r.runGitleaks = run
+	r.ScanDiff, r.ScanFile = gitleaksrules.ScanDiff, gitleaksrules.ScanFile
+	r.ScanDiffGK, r.ScanFileGK = gitleaksrules.ScanDiffGK, gitleaksrules.ScanFileGK
+	r.ScanDiffBlobs, r.ScanDiffGKBlobs = gitleaksrules.ScanDiffWithBlobs, gitleaksrules.ScanDiffGKWithBlobs
+	r.SkipPath = gitleaksrules.PathSkipped
+	r.ScannerLabel = func() string { return "the embedded ruleset" }
+	return r
+}
+
+func errorFiles(v []policy.Violation) []string {
+	var out []string
+	for _, x := range v {
+		if x.Severity == policy.SeverityError {
+			out = append(out, x.File)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A .gitleaksignore makes gitleaks run, and gitleaks has no gk rule and does
+// not open archives. The findings of both must still be reported, in every
+// scope, and a fingerprint in .gitleaksignore must drop a gk finding as it
+// drops a gitleaks one.
+func TestSecretPatternsRule_GitleaksConfigKeepsTheGKFindings(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("README.md", "seed\n")
+	repo.Commit("seed")
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	repo.WriteFile("app.env", "DB_PASS="+"Summer"+"2026aa\n")
+	repo.WriteFile("control.txt", "token: "+pat+"\n")
+	repo.WriteFile("app.jar", makeZip(t, "application.properties", "gh="+pat+"\n"))
+	repo.WriteFile(".gitleaksignore", "# empty\n")
+	repo.RunGit("add", "-A")
+
+	gitleaks := func(context.Context, scan.GitleaksOptions) ([]scan.GitleaksFinding, error) {
+		return []scan.GitleaksFinding{{RuleID: "github-pat", File: "control.txt", StartLine: 1}}, nil
+	}
+	scopes := map[string]policy.Input{"staged": {Staged: true}, "tracked": {}, "history": {History: true}}
+	evaluate := func(t *testing.T, in policy.Input) []policy.Violation {
+		t.Helper()
+		in.Runner, in.WorkDir = &git.ExecRunner{Dir: repo.Dir}, repo.Dir
+		v, err := embeddedRule(gitleaks).Evaluate(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	want := []string{"app.env", "app.jar!application.properties", "control.txt"}
+	for _, name := range []string{"staged", "tracked", "history"} {
+		if name == "tracked" {
+			repo.Commit("add files")
+		}
+		t.Run(name, func(t *testing.T) {
+			v := evaluate(t, scopes[name])
+			if got := errorFiles(v); !slices.Equal(got, want) {
+				t.Errorf("findings in %v, want %v", got, want)
+			}
+			notice := false
+			for _, x := range v {
+				notice = notice || x.Severity == policy.SeverityInfo && strings.Contains(x.Message, "gitleaks ran because of the repo gitleaks config")
+			}
+			if !notice {
+				t.Errorf("no notice of the scan beside gitleaks: %+v", v)
+			}
+		})
+	}
+
+	head := strings.TrimSpace(repo.RunGit("rev-parse", "HEAD"))
+	// A file in an archive is read from its blob, so in the history it has no
+	// commit and only the file:rule:line form matches it.
+	repo.WriteFile(".gitleaksignore", head+":app.env:gk-service-password:1\n"+
+		"app.jar!application.properties:github-pat:1\n")
+	repo.Commit("ignore")
+	t.Run("fingerprints", func(t *testing.T) {
+		if got := errorFiles(evaluate(t, policy.Input{})); !slices.Equal(got, []string{"app.env", "control.txt"}) {
+			t.Errorf("tracked: findings in %v, want app.env and control.txt (a commit fingerprint does not match a file)", got)
+		}
+		if got := errorFiles(evaluate(t, policy.Input{History: true})); !slices.Equal(got, []string{"control.txt"}) {
+			t.Errorf("history: findings in %v, want only control.txt", got)
+		}
+	})
+}
+
+// failCatFile runs git, except that a cat-file process fails.
+type failCatFile struct{ *git.ExecRunner }
+
+func (f failCatFile) Stream(ctx context.Context, stdin io.Reader, w io.Writer, args ...string) error {
+	if len(args) > 0 && args[0] == "cat-file" {
+		return errors.New("exit 128")
+	}
+	return f.ExecRunner.Stream(ctx, stdin, w, args...)
+}
+
+// failCatFileBlob runs git, except that the read of a blob's content fails:
+// cat-file --batch-check still finds the blob.
+type failCatFileBlob struct{ *git.ExecRunner }
+
+func (f failCatFileBlob) Run(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	if len(args) > 1 && args[0] == "cat-file" && args[1] == "blob" {
+		return nil, nil, errors.New("exit 128")
+	}
+	return f.ExecRunner.Run(ctx, args...)
+}
+
+// A password added under an existing spring.datasource block names its
+// service only in the parent keys above the hunk. The staged and history
+// scans read the post-image to find them, as the scan of the tracked files
+// does.
+func TestSecretPatternsRule_YAMLParentsAboveTheHunk(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("application.yml", "spring:\n  datasource:\n    url: jdbc:mysql://db:3306/app\n    username: app\n")
+	repo.Commit("seed")
+	repo.WriteFile("application.yml", "spring:\n  datasource:\n    url: jdbc:mysql://db:3306/app\n    username: app\n    password: "+"Zk8q"+"Lm2xR7\n")
+	repo.RunGit("add", "-A")
+
+	evaluate := func(t *testing.T, runner git.Runner, in policy.Input) ([]policy.Violation, error) {
+		t.Helper()
+		in.Runner, in.WorkDir = runner, repo.Dir
+		return embeddedRule(gitleaksMissing).Evaluate(context.Background(), in)
+	}
+	exec := &git.ExecRunner{Dir: repo.Dir}
+	t.Run("staged", func(t *testing.T) {
+		v, err := evaluate(t, exec, policy.Input{Staged: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errorFiles(v); !slices.Equal(got, []string{"application.yml"}) {
+			t.Errorf("findings in %v, want application.yml", got)
+		}
+	})
+	t.Run("cat-file fails", func(t *testing.T) {
+		if _, err := evaluate(t, failCatFile{exec}, policy.Input{Staged: true}); err == nil || !strings.Contains(err.Error(), "exit 128") {
+			t.Errorf("err = %v, want the cat-file error", err)
+		}
+	})
+	t.Run("the read of the blob fails", func(t *testing.T) {
+		if _, err := evaluate(t, failCatFileBlob{exec}, policy.Input{Staged: true}); err == nil || !strings.Contains(err.Error(), "read blob") {
+			t.Errorf("err = %v, want the error of the blob read", err)
+		}
+	})
+	repo.Commit("add password")
+	t.Run("history", func(t *testing.T) {
+		v, err := evaluate(t, exec, policy.Input{History: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errorFiles(v); !slices.Equal(got, []string{"application.yml"}) {
+			t.Errorf("findings in %v, want application.yml", got)
+		}
+	})
+
+	// A YAML file larger than BlobReaderMax is scanned by its hunk alone, and
+	// a notice says so. The bare password key is still reported, by the rule
+	// that needs no service name.
+	var big strings.Builder
+	big.WriteString("spring:\n  datasource:\n")
+	for i := 0; big.Len() <= BlobReaderMax; i++ {
+		fmt.Fprintf(&big, "    key%07d: value\n", i)
+	}
+	repo.WriteFile("big.yml", big.String())
+	repo.Commit("big")
+	repo.WriteFile("big.yml", big.String()+"    password: "+"Zk8q"+"Lm2xR7\n")
+	repo.RunGit("add", "-A")
+	t.Run("too large", func(t *testing.T) {
+		v, err := evaluate(t, exec, policy.Input{Staged: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range v {
+			if strings.Contains(x.Message, "gk-service-password") {
+				t.Errorf("a finding needs the parent keys that were not read: %+v", x)
+			}
+		}
+		notice := false
+		for _, x := range v {
+			notice = notice || strings.HasPrefix(x.Message, "1 YAML file(s) scanned without the keys above")
+		}
+		if !notice {
+			t.Errorf("no notice of the file read by its hunk alone: %+v", v)
+		}
+	})
+}
+
+// --all reaches only the newest stash entry. The history scan also reads
+// the older ones from the stash reflog: a staged file, an untracked file
+// kept with stash -u, and an unstaged edit of a tracked file, whose stash
+// commit has three parents.
+func TestSecretPatternsRule_HistoryScansEveryStashEntry(t *testing.T) {
+	token := func(tail string) string { return "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0p" + tail }
+	cases := map[string]struct {
+		stash func(r *testutil.Repo)
+		want  []string
+	}{
+		"no stash": {func(*testutil.Repo) {}, nil},
+		"one stash": {func(r *testutil.Repo) {
+			r.WriteFile("staged.txt", "token: "+token("aB1c")+"\n")
+			r.RunGit("add", "staged.txt")
+			r.RunGit("stash", "-q")
+		}, []string{"staged.txt"}},
+		"older of two": {func(r *testutil.Repo) {
+			r.WriteFile("older.txt", "token: "+token("aB1c")+"\n")
+			r.RunGit("add", "older.txt")
+			r.RunGit("stash", "-q")
+			r.WriteFile("newer.txt", "clean\n")
+			r.RunGit("add", "newer.txt")
+			r.RunGit("stash", "-q")
+		}, []string{"older.txt"}},
+		"older untracked of two": {func(r *testutil.Repo) {
+			r.WriteFile("untracked.txt", "token: "+token("dE2f")+"\n")
+			r.RunGit("stash", "-q", "-u")
+			r.WriteFile("newer.txt", "clean\n")
+			r.RunGit("add", "newer.txt")
+			r.RunGit("stash", "-q")
+		}, []string{"untracked.txt"}},
+		"older unstaged edit": {func(r *testutil.Repo) {
+			r.WriteFile("README.md", "seed\ntoken: "+token("jK4l")+"\n")
+			r.RunGit("stash", "-q")
+			r.WriteFile("newer.txt", "clean\n")
+			r.RunGit("add", "newer.txt")
+			r.RunGit("stash", "-q")
+		}, []string{"README.md"}},
+		"older unstaged edit with -u": {func(r *testutil.Repo) {
+			r.WriteFile("README.md", "seed\ntoken: "+token("gH3i")+"\n")
+			r.WriteFile("extra.txt", "x\n")
+			r.RunGit("stash", "-q", "-u")
+			r.WriteFile("newer.txt", "clean\n")
+			r.RunGit("add", "newer.txt")
+			r.RunGit("stash", "-q")
+		}, []string{"README.md"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := testutil.NewRepo(t)
+			repo.WriteFile("README.md", "seed\n")
+			repo.Commit("seed")
+			c.stash(repo)
+			v, err := embeddedRule(gitleaksMissing).Evaluate(context.Background(), policy.Input{Runner: &git.ExecRunner{Dir: repo.Dir}, WorkDir: repo.Dir, History: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := errorFiles(v); !slices.Equal(got, c.want) {
+				t.Errorf("findings in %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// The default scan reads the untracked files that are not ignored: a new
+// file is the one most often committed by mistake. Ignored files, a nested
+// repository, and the scan's working directory do not change that.
+func TestSecretPatternsRule_DefaultScansUntrackedFiles(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	repo.WriteFile(".gitignore", "ignored.txt\n")
+	repo.WriteFile("README.md", "seed\n")
+	repo.Commit("seed")
+	repo.WriteFile("new.txt", "token: "+pat+"\n")
+	repo.WriteFile("dir/sub/new.env", "token: "+pat+"\n")
+	repo.WriteFile("ignored.txt", "token: "+pat+"\n")
+	repo.WriteFile("excluded.txt", "token: "+pat+"\n")
+	repo.WriteFile(".git/info/exclude", "excluded.txt\n")
+	nested := filepath.Join(repo.Dir, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo.WriteFile("nested/inner.txt", "token: "+pat+"\n")
+	gitInit := git.ExecRunner{Dir: nested}
+	if _, _, err := gitInit.Run(context.Background(), "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{repo.Dir, filepath.Join(repo.Dir, "dir")} {
+		v, err := embeddedRule(gitleaksMissing).Evaluate(context.Background(), policy.Input{Runner: &git.ExecRunner{Dir: dir}, WorkDir: repo.Dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := errorFiles(v), []string{"dir/sub/new.env", "new.txt"}; !slices.Equal(got, want) {
+			t.Errorf("from %s: findings in %v, want %v", dir, got, want)
+		}
+	}
+}
+
+// utf16LE encodes s as UTF-16LE with a byte order mark, as PowerShell and
+// Windows editors save text.
+func utf16LE(s string) string {
+	out := []byte{0xFF, 0xFE}
+	for _, r := range s {
+		out = append(out, byte(r), byte(r>>8))
+	}
+	return string(out)
+}
+
+// Git calls a UTF-16 file binary, so the patch holds none of its text. Each
+// scope reads it, at the top level and inside an archive. A binary file that
+// is not UTF-16, and an image the ruleset skips by path, report nothing.
+func TestSecretPatternsRule_UTF16TextIsScanned(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("README.md", "seed\n")
+	repo.Commit("seed")
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	repo.WriteFile("deploy.ps1", utf16LE("$token = '"+pat+"'\r\n"))
+	repo.WriteFile("blob.bin", "\x00\x01token: "+pat+"\n")
+	repo.WriteFile("logo.png", utf16LE("token: "+pat))
+	repo.WriteFile("app.jar", makeZip(t, "conf/run.ps1", utf16LE("$t = '"+pat+"'\r\n")))
+	repo.RunGit("add", "-A")
+
+	want := []string{"app.jar!conf/run.ps1", "deploy.ps1"}
+	evaluate := func(t *testing.T, in policy.Input) {
+		t.Helper()
+		in.Runner, in.WorkDir = &git.ExecRunner{Dir: repo.Dir}, repo.Dir
+		v, err := embeddedRule(gitleaksMissing).Evaluate(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errorFiles(v); !slices.Equal(got, want) {
+			t.Errorf("findings in %v, want %v", got, want)
+		}
+	}
+	t.Run("staged", func(t *testing.T) { evaluate(t, policy.Input{Staged: true}) })
+	repo.Commit("add files")
+	t.Run("tracked", func(t *testing.T) { evaluate(t, policy.Input{}) })
+	t.Run("history", func(t *testing.T) { evaluate(t, policy.Input{History: true}) })
+}
+
+func makeTarGz(t *testing.T, name, content string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+// Each scope opens a gzip tar file, an Android package, and a war inside an
+// ear, which the scan used to leave closed.
+func TestSecretPatternsRule_MoreArchiveFormats(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("README.md", "seed\n")
+	repo.Commit("seed")
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	repo.WriteFile("dist/bundle.tar.gz", makeTarGz(t, "config/app.properties", "gh="+pat+"\n"))
+	repo.WriteFile("app.apk", makeZip(t, "assets/app.properties", "gh="+pat+"\n"))
+	repo.WriteFile("app.ear", makeZip(t, "web.war", makeZip(t, "WEB-INF/classes/app.properties", "gh="+pat+"\n")))
+	repo.RunGit("add", "-A")
+
+	want := []string{"app.apk!assets/app.properties", "app.ear!web.war!WEB-INF/classes/app.properties", "dist/bundle.tar.gz!config/app.properties"}
+	evaluate := func(t *testing.T, in policy.Input) {
+		t.Helper()
+		in.Runner, in.WorkDir = &git.ExecRunner{Dir: repo.Dir}, repo.Dir
+		v, err := embeddedRule(gitleaksMissing).Evaluate(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errorFiles(v); !slices.Equal(got, want) {
+			t.Errorf("findings in %v, want %v", got, want)
+		}
+	}
+	t.Run("staged", func(t *testing.T) { evaluate(t, policy.Input{Staged: true}) })
+	repo.Commit("add archives")
+	t.Run("tracked", func(t *testing.T) { evaluate(t, policy.Input{}) })
+	t.Run("history", func(t *testing.T) { evaluate(t, policy.Input{History: true}) })
+}
+
+// secrets.disable_rules drops the findings of a rule in every path a scan
+// takes, and a notice counts them. secrets.scan_beside_gitleaks: false
+// leaves gitleaks alone.
+func TestSecretPatternsRule_ConfigTurnsRulesOff(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	repo.WriteFile("app.env", "DB_PASS="+"Summer"+"2026aa\n")
+	repo.WriteFile("control.txt", "token: "+pat+"\n")
+	repo.Commit("add")
+	off := func(id string) bool { return id == "gk-service-password" || id == "github-pat" }
+	count := func(v []policy.Violation) (files []string, notices int) {
+		for _, x := range v {
+			if strings.Contains(x.Message, "secrets.disable_rules") {
+				notices++
+			}
+		}
+		return errorFiles(v), notices
+	}
+	in := policy.Input{Runner: &git.ExecRunner{Dir: repo.Dir}, WorkDir: repo.Dir}
+
+	t.Run("embedded scan", func(t *testing.T) {
+		r := embeddedRule(gitleaksMissing)
+		r.DisabledRule = off
+		v, err := r.Evaluate(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files, notices := count(v); len(files) != 0 || notices != 1 {
+			t.Errorf("findings in %v with %d notice(s), want none and one notice", files, notices)
+		}
+	})
+
+	repo.WriteFile(".gitleaksignore", "# empty\n")
+	repo.Commit("gitleaks config")
+	gitleaks := func(context.Context, scan.GitleaksOptions) ([]scan.GitleaksFinding, error) {
+		return []scan.GitleaksFinding{{RuleID: "github-pat", File: "control.txt", StartLine: 1}}, nil
+	}
+	t.Run("gitleaks and the scan beside it", func(t *testing.T) {
+		r := embeddedRule(gitleaks)
+		r.DisabledRule = off
+		v, err := r.Evaluate(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files, notices := count(v); len(files) != 0 || notices != 2 {
+			t.Errorf("findings in %v with %d notice(s), want none and one notice for each scan", files, notices)
+		}
+	})
+	t.Run("no scan beside gitleaks", func(t *testing.T) {
+		r := embeddedRule(gitleaks)
+		r.NoScanBesideGitleaks = true
+		v, err := r.Evaluate(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files := errorFiles(v); !slices.Equal(files, []string{"control.txt"}) {
+			t.Errorf("findings in %v, want only the gitleaks one", files)
+		}
+		for _, x := range v {
+			if strings.Contains(x.Message, "gk also scanned") {
+				t.Errorf("notice of a scan that did not run: %q", x.Message)
+			}
+		}
+	})
 }

@@ -33,15 +33,21 @@ func init() {
 		Long: `gk guard evaluates every registered policy rule against the repo and
 surfaces violations. It currently runs secret_patterns on every check; .gk.yaml
 does not enable or configure rules yet. By default it scans the current content
-of the tracked files; --staged scans the staged changes, and --history scans
-every commit reachable from any ref. It also scans the files inside the .jar,
-.war, .ear, and .zip archives in that scope and reports them as archive!file.
+of the tracked files and of the untracked files that are not ignored; --staged
+scans the staged changes, and --history scans every commit reachable from any
+ref or stash entry. It also scans the files inside the archives in that scope
+(the zip formats such as .jar, .war, .apk, and .whl, and .tar, .tar.gz, and
+.tgz files, two levels deep) and reports them as archive!file. A file with a
+UTF-16 byte order mark is read as text.
 It uses the gitleaks ruleset embedded in
 gk (a pinned release), which follows the gitleaks detection steps and runs
-faster than the gitleaks binary. gk runs the gitleaks binary instead when the
-repo has .gitleaks.toml or .gitleaksignore (or GITLEAKS_CONFIG or
-GITLEAKS_CONFIG_TOML is set), because the embedded ruleset does not read
-those files.
+faster than the gitleaks binary, and gk rules for passwords that are short or
+simple: in a key that names a service, a URL, a connection string, a command
+line, or a configuration file. When the repo has .gitleaks.toml or
+.gitleaksignore (or GITLEAKS_CONFIG or GITLEAKS_CONFIG_TOML is set), gk runs
+the gitleaks binary, because the embedded ruleset does not read those files,
+and also scans with the gk rules and opens the archives, which gitleaks does
+not do.
 `,
 	}
 
@@ -100,11 +106,11 @@ output goes to a model.
 	}
 	checkCmd.Flags().Bool("json", false, "emit NDJSON violations (one per line) for scripting")
 	checkCmd.Flags().Bool("staged", false, "scan only the staged changes (what the next commit adds); the pre-commit hook uses this")
-	checkCmd.Flags().Bool("history", false, "scan every commit reachable from any ref instead of the current files")
+	checkCmd.Flags().Bool("history", false, "scan every commit reachable from any ref or stash entry instead of the current files")
 	checkCmd.Flags().Bool("fetch", false, "fetch every remote first and scan the history, including branches that exist only on a remote (implies --history; network)")
 	checkCmd.Flags().Bool("verify", false, "check each AWS key, Slack token, GCP API key, and OCI API key found with its issuer (network; sends Slack and GCP values; never with --staged)")
 	checkCmd.Flags().Bool("reveal", false, "print the value of each secret found, unmasked (it stays in the terminal or log; refused in agent mode)")
-	checkCmd.Flags().Int("archive-readers", rules.DefaultArchiveReaders, "git processes that read the committed .jar/.war/.ear/.zip archives at once; each holds the archive it rebuilds in memory, so more is faster and uses more memory")
+	checkCmd.Flags().Int("archive-readers", rules.DefaultArchiveReaders, "git processes that read the committed archives at once; each holds the archive it rebuilds in memory, so more is faster and uses more memory")
 	checkCmd.MarkFlagsMutuallyExclusive("staged", "history")
 	checkCmd.MarkFlagsMutuallyExclusive("staged", "verify")
 	checkCmd.MarkFlagsMutuallyExclusive("staged", "fetch")
@@ -131,11 +137,20 @@ Exits non-zero when .gk.yaml already exists; pass --force to overwrite.
 // guardRegistry returns a freshly populated policy.Registry. Rules are
 // constructed per-invocation so the binary stays safe for concurrent
 // invocations and tests can swap rules via their own Registry when needed.
-func guardRegistry() *policy.Registry {
+func guardRegistry(sc config.SecretsConfig) *policy.Registry {
 	reg := policy.NewRegistry()
 	secretRule := rules.NewSecretPatternsRule()
+	if len(sc.DisableRules) > 0 {
+		secretRule.DisabledRule = sc.Disabled
+	}
+	secretRule.NoScanBesideGitleaks = !sc.ScanBesideGitleaks
 	secretRule.ScanDiff = gitleaksrules.ScanDiff
 	secretRule.ScanFile = gitleaksrules.ScanFile
+	secretRule.ScanDiffGK = gitleaksrules.ScanDiffGK
+	secretRule.ScanFileGK = gitleaksrules.ScanFileGK
+	secretRule.ScanDiffBlobs = gitleaksrules.ScanDiffWithBlobs
+	secretRule.ScanDiffGKBlobs = gitleaksrules.ScanDiffGKWithBlobs
+	secretRule.SkipPath = gitleaksrules.PathSkipped
 	secretRule.ScannerLabel = func() string {
 		return fmt.Sprintf("the embedded gitleaks %s ruleset (%d rules) and %d gk rule(s)", gitleaksrules.Version(), gitleaksrules.RuleCount(), gitleaksrules.GKRuleCount())
 	}
@@ -280,7 +295,12 @@ func runGuardCheck(cmd *cobra.Command, _ []string) error {
 		stop()
 	}
 
-	reg := guardRegistry()
+	// Load warns about a broken config layer and skips it, as push does.
+	sc := config.Defaults().Secrets
+	if cfg, _ := config.Load(cmd.Flags()); cfg != nil {
+		sc = cfg.Secrets
+	}
+	reg := guardRegistry(sc)
 	in := policy.Input{
 		Runner:  runner,
 		WorkDir: repo,

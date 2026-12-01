@@ -36,3 +36,14 @@ func TestConfigDefaults_AIAssist(t *testing.T) {
 		t.Errorf("AI.Assist.IncludeDiff: got %v, want false", cfg.AI.Assist.IncludeDiff)
 	}
 }
+
+func TestSecretsConfig(t *testing.T) {
+	s := Defaults().Secrets
+	if !s.ScanBesideGitleaks {
+		t.Error("the scan beside gitleaks is on by default")
+	}
+	s.DisableRules = []string{" gk-generic-password ", "github-pat"}
+	if !s.Disabled("gk-generic-password") || !s.Disabled("github-pat") || s.Disabled("gk-url-credential") {
+		t.Errorf("Disabled does not follow %q", s.DisableRules)
+	}
+}

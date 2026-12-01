@@ -230,6 +230,7 @@ func applyCommitPlan(cmd *cobra.Command, ctx context.Context, runner git.Runner,
 	}
 	findings, serr := aicommit.ScanPayload(ctx, payload, aicommit.SecretGateOptions{
 		AllowKinds:  slices.Concat(flags.allowSecretKinds, cfg.Secrets.DisableRules),
+		SkipFile:    cfg.Secrets.Skipped,
 		RunGitleaks: true,
 		RepoDir:     repoRoot,
 	}, nil)

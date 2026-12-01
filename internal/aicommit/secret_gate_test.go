@@ -186,6 +186,29 @@ func TestScanPayloadAllowKindsTrimmed(t *testing.T) {
 	}
 }
 
+// secrets.skip_paths reaches the gate as SkipFile and drops the findings
+// of the files it skips, from both scanners.
+func TestScanPayloadSkipFile(t *testing.T) {
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	payload := secrets.PayloadFileHeader("vendor/lib.js") + "\ntoken = \"" + pat + "\"\n" +
+		secrets.PayloadFileHeader("app.env") + "\ntoken = \"" + pat + "\"\n"
+	got, err := ScanPayload(context.Background(), payload, SecretGateOptions{
+		RunGitleaks: true,
+		SkipFile:    func(p string) bool { return strings.HasPrefix(p, "vendor/") },
+	}, nil)
+	if err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	if len(got) == 0 {
+		t.Fatal("the finding in app.env was dropped too")
+	}
+	for _, f := range got {
+		if f.File != "app.env" {
+			t.Errorf("finding in a skipped file: %+v", f)
+		}
+	}
+}
+
 // installFakeGitleaks puts a gitleaks script first on PATH. It reports one
 // "custom-rule" finding at line 1 of every file under its working directory
 // and appends its arguments and working directory to the returned log file.

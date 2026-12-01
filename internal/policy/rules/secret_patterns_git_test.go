@@ -675,3 +675,30 @@ func TestSecretPatternsRule_ConfigTurnsRulesOff(t *testing.T) {
 		}
 	})
 }
+
+// secrets.skip_paths drops the findings in matching files, archives
+// included, and the notice counts them with the rules turned off.
+func TestSecretPatternsRule_ConfigSkipsPaths(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	pat := "ghp_" + "wWPw5k4aXcaT4fNP0UcnZwJUVFk6LO0pINUx"
+	repo.WriteFile("vendor/lib.js", "token: "+pat+"\n")
+	repo.WriteFile("vendor/app.jar", makeZip(t, "a.properties", "gh="+pat+"\n"))
+	repo.WriteFile("app.env", "token: "+pat+"\n")
+	repo.Commit("add")
+	r := embeddedRule(gitleaksMissing)
+	r.SkippedPath = func(p string) bool { return strings.HasPrefix(p, "vendor/") }
+	v, err := r.Evaluate(context.Background(), policy.Input{Runner: &git.ExecRunner{Dir: repo.Dir}, WorkDir: repo.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := errorFiles(v); !slices.Equal(got, []string{"app.env"}) {
+		t.Errorf("findings in %v, want only app.env", got)
+	}
+	notice := false
+	for _, x := range v {
+		notice = notice || strings.HasPrefix(x.Message, "2 finding(s) that secrets.disable_rules or secrets.skip_paths leave out")
+	}
+	if !notice {
+		t.Errorf("no notice that counts the 2 skipped findings: %+v", v)
+	}
+}

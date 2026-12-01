@@ -67,6 +67,11 @@ type SecretPatternsRule struct {
 	// them. Nil keeps every rule.
 	DisabledRule func(id string) bool
 
+	// SkippedPath reports whether the config skips the file at a path
+	// (secrets.skip_paths). Its findings are dropped and counted with those
+	// of DisabledRule. Nil skips nothing.
+	SkippedPath func(path string) bool
+
 	// NoScanBesideGitleaks turns off the scan next to the gitleaks binary
 	// (secrets.scan_beside_gitleaks: false).
 	NoScanBesideGitleaks bool
@@ -168,7 +173,7 @@ func (r *SecretPatternsRule) Evaluate(ctx context.Context, in policy.Input) ([]p
 	kept := findings[:0]
 	dropped := 0
 	for _, f := range findings {
-		if r.disabled(f.RuleID) {
+		if r.leftOut(f.RuleID, f.File) {
 			dropped++
 			continue
 		}
@@ -398,27 +403,30 @@ func (r *SecretPatternsRule) scanBesideGitleaks(ctx context.Context, in policy.I
 	return append(out, archiveNotices(archives, in)...), nil
 }
 
-func (r *SecretPatternsRule) disabled(id string) bool {
-	return r.DisabledRule != nil && r.DisabledRule(id)
+// leftOut reports whether the config leaves out a finding of rule id in the
+// file at path.
+func (r *SecretPatternsRule) leftOut(id, path string) bool {
+	return r.DisabledRule != nil && r.DisabledRule(id) || r.SkippedPath != nil && r.SkippedPath(path)
 }
 
-// dropDisabled removes the findings of the rules that the config turns off
-// and returns how many it removed.
+// dropDisabled removes the findings that the config leaves out, by rule or
+// by path, and returns how many it removed.
 func (r *SecretPatternsRule) dropDisabled(findings []secrets.Finding) ([]secrets.Finding, int) {
-	if r.DisabledRule == nil {
+	if r.DisabledRule == nil && r.SkippedPath == nil {
 		return findings, 0
 	}
 	kept := findings[:0]
 	for _, f := range findings {
-		if !r.disabled(f.Kind) {
+		if !r.leftOut(f.Kind, f.File) {
 			kept = append(kept, f)
 		}
 	}
 	return kept, len(findings) - len(kept)
 }
 
-// disabledNotices counts the findings that secrets.disable_rules dropped, so
-// a rule turned off does not read as a clean scan.
+// disabledNotices counts the findings that secrets.disable_rules and
+// secrets.skip_paths dropped, so what the config leaves out does not read as
+// a clean scan.
 func (r *SecretPatternsRule) disabledNotices(n int) []policy.Violation {
 	if n == 0 {
 		return nil
@@ -426,8 +434,8 @@ func (r *SecretPatternsRule) disabledNotices(n int) []policy.Violation {
 	return []policy.Violation{{
 		RuleID:   r.Name(),
 		Severity: policy.SeverityInfo,
-		Message:  fmt.Sprintf("%d finding(s) of rules that secrets.disable_rules turns off were not reported", n),
-		Hint:     "gk config unset secrets.disable_rules shows them again",
+		Message:  fmt.Sprintf("%d finding(s) that secrets.disable_rules or secrets.skip_paths leave out were not reported", n),
+		Hint:     "gk config get secrets.disable_rules and gk config get secrets.skip_paths show what is left out",
 	}}
 }
 

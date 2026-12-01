@@ -1090,3 +1090,63 @@ func TestScanCommitsToPush_Config(t *testing.T) {
 		t.Errorf("err = %v, want the invalid pattern named", err)
 	}
 }
+
+// A Rust file keeps its unit tests in a test module at its end. A finding
+// there is a test fixture, as in a _test.go file; a finding above it, in a
+// file without a test module, or with no post-image to read, stays.
+func TestScanDiffAdditions_RustTestModule(t *testing.T) {
+	src := "fn main() {\n    let url = \"postgres://app:Summer2026aa@db.internal/app\";\n}\n\n" +
+		"#[cfg(test)]\nmod tests {\n    #[test]\n    fn redacts() {\n        let url = \"postgres://app:Winter2027bb@db.internal/app\";\n    }\n}\n"
+	diff := "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..abc1234 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n" +
+		"@@ -1,0 +2 @@\n+    let url = \"postgres://app:Summer2026aa@db.internal/app\";\n" +
+		"@@ -8,0 +9 @@\n+        let url = \"postgres://app:Winter2027bb@db.internal/app\";\n"
+	read := func(content string) func(string) (string, bool) {
+		return func(id string) (string, bool) { return content, id == "abc1234" }
+	}
+	lines := func(fs []secrets.Finding) []int {
+		var out []int
+		for _, f := range fs {
+			out = append(out, f.FileLine)
+		}
+		return out
+	}
+	if got := lines(scanDiffAdditionsWith(diff, read(src), nil)); !slices.Equal(got, []int{2}) {
+		t.Errorf("findings at %v, want only line 2 above the test module", got)
+	}
+	if got := lines(scanDiffAdditionsWith(diff, nil, nil)); !slices.Equal(got, []int{2, 9}) {
+		t.Errorf("without the post-image: findings at %v, want both", got)
+	}
+	notModule := strings.Replace(src, "mod tests {", "fn helper() {", 1)
+	if got := lines(scanDiffAdditionsWith(diff, read(notModule), nil)); !slices.Equal(got, []int{2, 9}) {
+		t.Errorf("#[cfg(test)] on a function: findings at %v, want both", got)
+	}
+}
+
+func TestRustTestModuleLine(t *testing.T) {
+	for src, want := range map[string]int{
+		"fn a() {}\n#[cfg(test)]\nmod tests {\n}\n":                    2,
+		"#[cfg(test)]\nuse x::y;\nfn a() {}\n#[cfg(test)]\nmod t {}\n": 4,
+		"#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {}\n":     1,
+		"#[cfg(test)]\nfn helper() {}\n":                               0,
+		"fn a() {}\n":                                                  0,
+	} {
+		if got := rustTestModuleLine(src); got != want {
+			t.Errorf("rustTestModuleLine(%q) = %d, want %d", src, got, want)
+		}
+	}
+}
+
+// secrets.skip_paths drops the findings in matching files and counts them.
+func TestFilterPushFindings_SkipPaths(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Secrets.SkipPaths = []string{"vendor/**"}
+	opts, err := pushScanOptionsFrom(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := []secrets.Finding{{Kind: "github-pat", File: "vendor/x.js"}, {Kind: "github-pat", File: "app/x.js"}}
+	kept, dropped := filterPushFindings(fs, opts)
+	if len(kept) != 1 || kept[0].File != "app/x.js" || dropped != 1 {
+		t.Errorf("kept %+v, dropped %d; want app/x.js and 1 dropped", kept, dropped)
+	}
+}

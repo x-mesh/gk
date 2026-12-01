@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -384,6 +385,8 @@ func scanCommitsToPush(ctx context.Context, r git.Runner, remote, cmp string) ([
 type pushScanOptions struct {
 	// disabled reports whether secrets.disable_rules turns a rule off.
 	disabled func(id string) bool
+	// skipped reports whether secrets.skip_paths skips a file.
+	skipped func(path string) bool
 	// extra are the compiled push.secret_patterns, applied to added lines.
 	extra []*regexp.Regexp
 }
@@ -399,6 +402,9 @@ func pushScanOptionsFrom(cfg *config.Config) (pushScanOptions, error) {
 	if len(cfg.Secrets.DisableRules) > 0 {
 		o.disabled = cfg.Secrets.Disabled
 	}
+	if len(cfg.Secrets.SkipPaths) > 0 {
+		o.skipped = cfg.Secrets.Skipped
+	}
 	compiled, bad := secrets.CompilePatterns(cfg.Push.SecretPatterns)
 	if len(bad) > 0 {
 		return o, fmt.Errorf("push.secret_patterns: %q is not a valid regular expression", bad[0])
@@ -408,7 +414,8 @@ func pushScanOptionsFrom(cfg *config.Config) (pushScanOptions, error) {
 }
 
 // scanCommitsToPushWith is scanCommitsToPush with the scan config. It also
-// returns how many findings secrets.disable_rules dropped.
+// returns how many findings secrets.disable_rules and secrets.skip_paths
+// dropped.
 func scanCommitsToPushWith(ctx context.Context, r git.Runner, remote, cmp string, opts pushScanOptions) ([]secrets.Finding, int, error) {
 	blobs := rules.NewBlobReader(ctx, r)
 	findings, err := scanPushRange(ctx, r, remote, cmp, blobs, opts)
@@ -418,23 +425,32 @@ func scanCommitsToPushWith(ctx context.Context, r git.Runner, remote, cmp string
 	if err != nil {
 		return nil, 0, err
 	}
-	if opts.disabled == nil {
-		return findings, 0, nil
+	kept, dropped := filterPushFindings(findings, opts)
+	return kept, dropped, nil
+}
+
+// filterPushFindings drops the findings of the rules that
+// secrets.disable_rules turns off and of the files that secrets.skip_paths
+// skips, and returns how many it dropped.
+func filterPushFindings(findings []secrets.Finding, opts pushScanOptions) ([]secrets.Finding, int) {
+	if opts.disabled == nil && opts.skipped == nil {
+		return findings, 0
 	}
 	kept := findings[:0]
 	for _, f := range findings {
-		if !opts.disabled(f.Kind) {
-			kept = append(kept, f)
+		if opts.disabled != nil && opts.disabled(f.Kind) || opts.skipped != nil && opts.skipped(f.File) {
+			continue
 		}
+		kept = append(kept, f)
 	}
-	return kept, len(findings) - len(kept), nil
+	return kept, len(findings) - len(kept)
 }
 
-// disabledScanNote tells that secrets.disable_rules dropped findings, so a
-// push that passes does not read as clean.
+// disabledScanNote tells that the config dropped findings, so a push that
+// passes does not read as clean.
 func disabledScanNote(w io.Writer, n int) {
 	if n > 0 {
-		fmt.Fprintf(w, "note: %d secret finding(s) of rules that secrets.disable_rules turns off were not reported\n", n)
+		fmt.Fprintf(w, "note: %d secret finding(s) that secrets.disable_rules or secrets.skip_paths leave out were not reported\n", n)
 	}
 }
 
@@ -556,6 +572,7 @@ func scanDiffAdditionsWith(diff string, blob gitleaksrules.BlobFunc, extra []*re
 		}
 	}
 	findings = append(findings, customFindings(diff, extra)...)
+	findings = dropRustTestModules(diff, blob, findings)
 	if len(findings) == 0 {
 		return nil
 	}
@@ -599,6 +616,67 @@ func scanDiffAdditionsWith(diff string, blob gitleaksrules.BlobFunc, extra []*re
 		}
 	}
 	return findings
+}
+
+// dropRustTestModules drops the findings in the test module of a Rust file.
+// Rust keeps unit tests in the source file, so the test-file check by name
+// does not see them, and their fixtures held most of the URL credentials
+// that a push stopped on. Clippy's items_after_test_module keeps the module
+// at the end of the file, so the lines from its #[cfg(test)] on are tests.
+// The post-image is read through blob; without it the findings stay.
+func dropRustTestModules(diff string, blob gitleaksrules.BlobFunc, findings []secrets.Finding) []secrets.Finding {
+	if blob == nil || !slices.ContainsFunc(findings, func(f secrets.Finding) bool { return strings.HasSuffix(f.File, ".rs") }) {
+		return findings
+	}
+	type section struct{ commit, path string }
+	blobOf := map[section]string{}
+	gitleaksrules.WalkDiff(diff, func(l gitleaksrules.DiffLine) {
+		if l.Op == gitleaksrules.DiffFile && strings.HasSuffix(l.Path, ".rs") {
+			blobOf[section{l.Commit, l.Path}] = l.Blob
+		}
+	})
+	testLine := map[string]int{}
+	kept := findings[:0]
+	for _, f := range findings {
+		id := blobOf[section{f.Commit, f.File}]
+		if !strings.HasSuffix(f.File, ".rs") || id == "" {
+			kept = append(kept, f)
+			continue
+		}
+		line, ok := testLine[id]
+		if !ok {
+			if content, read := blob(id); read {
+				line = rustTestModuleLine(content)
+			}
+			testLine[id] = line
+		}
+		if line == 0 || f.FileLine < line {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
+// rustTestModuleLine returns the 1-based line of the first #[cfg(test)]
+// that opens a module, or 0 when the file has none.
+func rustTestModuleLine(content string) int {
+	lines := strings.Split(content, "\n")
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "#[cfg(test)]" {
+			continue
+		}
+		for j := i + 1; j < len(lines) && j <= i+3; j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" || strings.HasPrefix(t, "#[") || strings.HasPrefix(t, "//") {
+				continue
+			}
+			if strings.HasPrefix(t, "mod ") || strings.HasPrefix(t, "pub mod ") || strings.HasPrefix(t, "pub(crate) mod ") {
+				return i + 1
+			}
+			break
+		}
+	}
+	return 0
 }
 
 // customFindings applies the push.secret_patterns regexes to the added

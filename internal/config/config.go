@@ -1,6 +1,10 @@
 package config
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+	"sync"
+)
 
 // Config holds the full resolved configuration for gk.
 type Config struct {
@@ -542,6 +546,12 @@ type SecretsConfig struct {
 	// findings every scan drops. A typo leaves the rule on, so it cannot
 	// hide findings by mistake.
 	DisableRules []string `mapstructure:"disable_rules" yaml:"disable_rules"`
+	// SkipPaths lists path patterns whose findings every scan drops, such
+	// as vendor/** or *.min.js. A pattern without a slash matches the file
+	// name at any depth, as in .gitignore; ** matches any number of
+	// directories. A file inside an archive is matched by its archive path
+	// too.
+	SkipPaths []string `mapstructure:"skip_paths" yaml:"skip_paths"`
 	// ScanBesideGitleaks makes gk guard check also scan with the gk rules
 	// and open archives when a repo's gitleaks config makes the gitleaks
 	// binary run. Defaults sets it to true.
@@ -556,6 +566,65 @@ func (s SecretsConfig) Disabled(id string) bool {
 		}
 	}
 	return false
+}
+
+// Skipped reports whether SkipPaths matches the file at p. For a file in an
+// archive (app.jar!conf/a.yml), each archive path is matched as well.
+func (s SecretsConfig) Skipped(p string) bool {
+	if len(s.SkipPaths) == 0 {
+		return false
+	}
+	parts := strings.Split(p, "!")
+	for i := range parts {
+		candidate := strings.Join(parts[:i+1], "!")
+		for _, pat := range s.SkipPaths {
+			if re := skipPathRegexp(strings.TrimSpace(pat)); re != nil && re.MatchString(candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var skipPathCache sync.Map // pattern → *regexp.Regexp (nil when empty)
+
+// skipPathRegexp compiles a secrets.skip_paths pattern. * and ? stay inside
+// one path segment, ** crosses segments, and a pattern with no slash
+// matches the last segment.
+func skipPathRegexp(pat string) *regexp.Regexp {
+	if pat == "" {
+		return nil
+	}
+	if re, ok := skipPathCache.Load(pat); ok {
+		return re.(*regexp.Regexp)
+	}
+	var b strings.Builder
+	if strings.Contains(pat, "/") {
+		b.WriteString("^")
+	} else {
+		b.WriteString("(?:^|/)")
+	}
+	body := strings.TrimPrefix(pat, "/")
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case strings.HasPrefix(body[i:], "**/"):
+			b.WriteString("(?:.*/)?")
+			i += 2
+		case strings.HasPrefix(body[i:], "**"):
+			b.WriteString(".*")
+			i++
+		case c == '*':
+			b.WriteString("[^/]*")
+		case c == '?':
+			b.WriteString("[^/]")
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	b.WriteString("$")
+	re := regexp.MustCompile(b.String())
+	skipPathCache.Store(pat, re)
+	return re
 }
 
 // ForgetConfig controls gk forget behaviour.

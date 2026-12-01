@@ -143,6 +143,9 @@ func guardRegistry(sc config.SecretsConfig) *policy.Registry {
 	if len(sc.DisableRules) > 0 {
 		secretRule.DisabledRule = sc.Disabled
 	}
+	if len(sc.SkipPaths) > 0 {
+		secretRule.SkippedPath = sc.Skipped
+	}
 	secretRule.NoScanBesideGitleaks = !sc.ScanBesideGitleaks
 	secretRule.ScanDiff = gitleaksrules.ScanDiff
 	secretRule.ScanFile = gitleaksrules.ScanFile

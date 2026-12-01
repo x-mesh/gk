@@ -304,6 +304,13 @@ func TestGKPasswordRules(t *testing.T) {
 		{"a.md", "DATABASE_URL=postgresql://{user}:{password}@localhost/db", "gk-url-credential", false},
 		{"a.md", "https://registry.npmjs.org:443/@scope/pkg", "gk-url-credential", false},
 		{"a.env", "DATABASE_URL=postgres://app:${DB_PASSWORD}@db/app", "gk-url-credential", false},
+		{"a.rs", "let u = \"https://user:" + pw + "@example.com/x\";", "gk-url-credential", false},
+		{"a.rs", "let u = \"mongodb://admin:" + pw + "@db.prod.example.org:27017/app\";", "gk-url-credential", false},
+		{"a.env", "API=https://ci:" + pw + "@registry.test/v2", "gk-url-credential", false},
+		{"a.env", "API=https://ci:" + pw + "@host.invalid", "gk-url-credential", false},
+		{"a.env", "API=https://ci:" + pw + "@example-corp.com/v2", "gk-url-credential", true},
+		{"a.env", "API=https://ci:" + pw + "@db.example.com.evil.io/v2", "gk-url-credential", true},
+		{"a.env", "DATABASE_URL=postgres://app:hunter2" + "pass@db.internal/app", "gk-url-credential", false},
 
 		{"a.properties", "spring.datasource.url=jdbc:mysql://db:3306/app?user=root&password=" + pw, "gk-connection-string-password", true},
 		{"a.config", "ConnectionString=Server=sql;Database=app;User Id=sa;Password=" + sym + ";", "gk-connection-string-password", true},

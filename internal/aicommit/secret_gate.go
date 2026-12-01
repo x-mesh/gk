@@ -164,7 +164,8 @@ func splitPayload(payload string) []payloadFile {
 func ScanPayload(ctx context.Context, payload string, opts SecretGateOptions, gl Gitleaks) ([]SecretFinding, error) {
 	allow := map[string]bool{}
 	for _, k := range opts.AllowKinds {
-		allow[k] = true
+		// secrets.disable_rules is matched trimmed by every other scan.
+		allow[strings.TrimSpace(k)] = true
 	}
 
 	var out []SecretFinding

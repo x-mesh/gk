@@ -340,6 +340,38 @@ func TestGKPasswordRules(t *testing.T) {
 	}
 }
 
+// gk-cli-password has a capture group for each form and no secretGroup: the
+// secret is the first group that matched, as gitleaks takes it, so it is the
+// password alone and the placeholder allowlist sees the password.
+func TestGKCLIPasswordSecretIsThePassword(t *testing.T) {
+	pw := "Summer" + "2026aa"
+	for _, line := range []string{
+		"sshpass -p " + pw + " ssh deploy@host",
+		"deploy --user admin --password " + pw,
+		"PGPASSWORD=" + pw + " psql -h db app",
+		"mysql -u root -p" + pw + " app",
+		"machine artifacts.internal login deploy password " + pw,
+		`sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="u" password="` + pw + `";`,
+	} {
+		var secrets []string
+		for _, f := range ScanFile("a.sh", line+"\n") {
+			if f.Kind == "gk-cli-password" {
+				secrets = append(secrets, f.Secret.Reveal())
+			}
+		}
+		if len(secrets) != 1 || secrets[0] != pw {
+			t.Errorf("%q: secrets %q, want %q", line, secrets, pw)
+		}
+	}
+	for _, line := range []string{"sshpass -p changeme ssh deploy@host", "PGPASSWORD=changeme psql", "mysql -u root -pchangeme app"} {
+		for _, f := range ScanFile("a.sh", line+"\n") {
+			if f.Kind == "gk-cli-password" {
+				t.Errorf("%q: reported a placeholder", line)
+			}
+		}
+	}
+}
+
 // A line that a specific rule reports is not reported again by the generic
 // gk rule, nor a value that generic-api-key already reports.
 func TestGKGenericPasswordIsShadowed(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -87,8 +88,33 @@ func OpensAsArchive(data []byte) bool { return isGzip(data) || isTar(data) || Op
 
 func isGzip(data []byte) bool { return len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b }
 
-// isTar reports whether data starts with a POSIX or GNU tar header.
-func isTar(data []byte) bool { return len(data) >= 262 && string(data[257:262]) == "ustar" }
+// isTar reports whether data starts with a tar header: POSIX and GNU name
+// themselves with "ustar", and the V7 format, which has no magic, is known
+// by the checksum of its header block.
+func isTar(data []byte) bool {
+	if len(data) >= 262 && string(data[257:262]) == "ustar" {
+		return true
+	}
+	if len(data) < 512 {
+		return false
+	}
+	field := strings.Trim(string(data[148:156]), " \x00")
+	want, err := strconv.ParseInt(field, 8, 64)
+	if err != nil || field == "" {
+		return false
+	}
+	// The checksum counts its own field as spaces. Old writers summed
+	// signed bytes, and archive/tar accepts either sum.
+	var unsigned, signed int64
+	for i, c := range data[:512] {
+		if i >= 148 && i < 156 {
+			c = ' '
+		}
+		unsigned += int64(c)
+		signed += int64(int8(c))
+	}
+	return want == unsigned || want == signed
+}
 
 // lfsPointer starts the text Git LFS commits in place of a file it stores.
 const lfsPointer = "version https://git-lfs.github.com/spec/v1\n"
@@ -186,9 +212,10 @@ func (w *archiveWalker) walkZip(name, prefix string, data []byte, depth int) err
 			w.unread++
 			continue
 		}
-		used, ok := w.entry(prefix, f.Name, rc, depth)
+		// What the entry reads is spent as it reads, so an archive in it
+		// has only the rest of the budget.
+		ok := w.entry(prefix, f.Name, spendReader{r: rc, left: &w.left}, depth)
 		_ = rc.Close()
-		w.left -= used
 		if !ok {
 			w.unread++
 		}
@@ -212,6 +239,19 @@ func (b budgetReader) Read(p []byte) (int, error) {
 	p = p[:min(int64(len(p)), *b.left)]
 	n, err := b.r.Read(p)
 	*b.left -= int64(n)
+	return n, err
+}
+
+// spendReader counts what it reads against left. The size in a zip header
+// bounds the read, so unlike budgetReader it does not stop at the budget.
+type spendReader struct {
+	r    io.Reader
+	left *int64
+}
+
+func (s spendReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	*s.left -= int64(n)
 	return n, err
 }
 
@@ -252,7 +292,7 @@ func (w *archiveWalker) walkTar(name, prefix string, data []byte, depth int) err
 			continue
 		}
 		// The budget reader counts what the entry reads.
-		if _, ok := w.entry(prefix, hdr.Name, tr, depth); !ok {
+		if !w.entry(prefix, hdr.Name, tr, depth) {
 			w.unread++
 		}
 	}
@@ -270,45 +310,45 @@ func dependency(name, file string) bool {
 }
 
 // entry reads the file name of an archive from r and passes it to fn, or
-// walks it when it is an archive. It returns how many bytes it read and
-// false when the file could not be read.
-func (w *archiveWalker) entry(prefix, name string, r io.Reader, depth int) (int64, bool) {
+// walks it when it is an archive. It returns false when the file could not
+// be read.
+func (w *archiveWalker) entry(prefix, name string, r io.Reader, depth int) bool {
 	limit := min(w.limits.EntryBytes, w.left)
 	lr := &io.LimitedReader{R: r, N: limit + 1}
 	if IsArchive(name) {
 		if depth >= MaxArchiveDepth {
-			return 0, false
+			return false
 		}
 		data, err := io.ReadAll(lr)
 		if err != nil || int64(len(data)) > limit {
-			return int64(len(data)), false
+			return false
 		}
 		if !OpensAsArchive(data) {
 			w.fn(prefix+name, entryText(data))
-			return int64(len(data)), true
+			return true
 		}
 		if err := w.walk(name, prefix+name+ArchiveSeparator, data, depth+1); err != nil {
-			return int64(len(data)), false
+			return false
 		}
-		return int64(len(data)), true
+		return true
 	}
 	head := make([]byte, BinarySniff)
 	n, err := io.ReadFull(lr, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return int64(n), false
+		return false
 	}
 	head = head[:n]
 	if _, utf16Text := DecodeUTF16(head); LooksBinary(head) && !utf16Text {
 		w.fn(prefix+name, "")
-		return int64(n), true
+		return true
 	}
 	rest, err := io.ReadAll(lr)
 	used := int64(n + len(rest))
 	if err != nil || used > limit {
-		return used, false
+		return false
 	}
 	w.fn(prefix+name, entryText(append(head, rest...)))
-	return used, true
+	return true
 }
 
 // entryText returns the text of a file: UTF-8, UTF-16 with a byte order

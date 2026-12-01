@@ -171,6 +171,21 @@ func TestScanPayloadGKPasswordRules(t *testing.T) {
 	}
 }
 
+// secrets.disable_rules reaches the gate as written; a rule id with spaces
+// around it is still that rule, as in every other scan.
+func TestScanPayloadAllowKindsTrimmed(t *testing.T) {
+	payload := secrets.PayloadFileHeader("app.yml") + "\npassword: " + "Summer" + "2026aa" + "\n"
+	got, err := ScanPayload(context.Background(), payload, SecretGateOptions{RunGitleaks: true, AllowKinds: []string{" gk-generic-password "}}, nil)
+	if err != nil {
+		t.Fatalf("ScanPayload: %v", err)
+	}
+	for _, f := range got {
+		if f.Kind == "gk-generic-password" {
+			t.Errorf("finding of a disabled rule: %+v", f)
+		}
+	}
+}
+
 // installFakeGitleaks puts a gitleaks script first on PATH. It reports one
 // "custom-rule" finding at line 1 of every file under its working directory
 // and appends its arguments and working directory to the returned log file.

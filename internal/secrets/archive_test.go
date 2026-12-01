@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -340,6 +341,13 @@ func TestWalkArchive_TarLimits(t *testing.T) {
 			t.Errorf("files = %q, unread %d, err %v; want only a.txt and an unread count", got, unread, err)
 		}
 	})
+	t.Run("more entries than the limit", func(t *testing.T) {
+		data := buildTar(t, false, tarFile{name: "a.txt", data: "a\n"}, tarFile{name: "b.txt", data: "b\n"}, tarFile{name: "c.txt", data: "c\n"})
+		got, unread, err := walkAll(t, "a.tar", data, ZipLimits{Entries: 2, EntryBytes: 1 << 20, TotalBytes: 1 << 20})
+		if err != nil || unread != 1 || strings.Join(got, "|") != "a.txt=a\n|b.txt=b\n" {
+			t.Errorf("files = %q, unread %d, err %v; want a.txt and b.txt, and the rest unread", got, unread, err)
+		}
+	})
 	t.Run("entry over the limit", func(t *testing.T) {
 		data := buildTar(t, false, tarFile{name: "big.txt", data: strings.Repeat("x", 100)}, tarFile{name: "ok.txt", data: "ok\n"})
 		got, unread, err := walkAll(t, "a.tar", data, ZipLimits{Entries: 100, EntryBytes: 64, TotalBytes: 1 << 20})
@@ -347,6 +355,49 @@ func TestWalkArchive_TarLimits(t *testing.T) {
 			t.Errorf("files = %q, unread %d, err %v", got, unread, err)
 		}
 	})
+}
+
+// An archive in a zip file has only what is left of the total once the
+// archive itself is read: the two reads together are within the limit.
+func TestWalkArchive_NestedZipSharesTheTotal(t *testing.T) {
+	inner := buildZip(t, zipFile{name: "app.properties", data: strings.Repeat("k=v\n", 25), method: zip.Store})
+	outer := buildZip(t, zipFile{name: "inner.zip", data: string(inner), method: zip.Store})
+	limits := ZipLimits{Entries: 100, EntryBytes: 1 << 20, TotalBytes: int64(len(inner)) + 50}
+	got, unread, err := walkAll(t, "outer.zip", outer, limits)
+	if err != nil || unread != 1 || len(got) != 0 {
+		t.Errorf("files = %q, unread %d, err %v; want the inner file unread", got, unread, err)
+	}
+	limits.TotalBytes = int64(len(inner)) + 100
+	if got, unread, err = walkAll(t, "outer.zip", outer, limits); err != nil || unread != 0 || len(got) != 1 {
+		t.Errorf("files = %q, unread %d, err %v; want the inner file read", got, unread, err)
+	}
+}
+
+// A V7 tar file has no "ustar" magic; its header checksum makes it a tar file.
+func TestWalkArchive_V7Tar(t *testing.T) {
+	data := buildTar(t, false, tarFile{name: "app.properties", data: "k=v\n"})
+	// Clear the magic and the version, and write the checksum again.
+	for i := 257; i < 265; i++ {
+		data[i] = 0
+	}
+	for i := 148; i < 156; i++ {
+		data[i] = ' '
+	}
+	sum := 0
+	for _, c := range data[:512] {
+		sum += int(c)
+	}
+	copy(data[148:], fmt.Sprintf("%06o\x00 ", sum))
+	if _, err := tar.NewReader(bytes.NewReader(data)).Next(); err != nil {
+		t.Fatalf("premise broken: archive/tar does not read the V7 header: %v", err)
+	}
+	got, unread, err := walkAll(t, "a.tar", data, roomy)
+	if err != nil || unread != 0 || strings.Join(got, "|") != "app.properties=k=v\n" {
+		t.Errorf("files = %q, unread %d, err %v", got, unread, err)
+	}
+	if OpensAsArchive([]byte(strings.Repeat("password: x\n", 64))) {
+		t.Error("text of 512 bytes and more opens as an archive")
+	}
 }
 
 func TestOpensAsArchive(t *testing.T) {

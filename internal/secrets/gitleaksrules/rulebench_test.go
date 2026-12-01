@@ -130,7 +130,8 @@ func TestRuleBench(t *testing.T) {
 	}
 	t.Logf("%d repositories, %d files", len(repos), files)
 	if path := os.Getenv("GK_RULE_REPORT"); path != "" {
-		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		// The samples keep the first characters of the secrets they found.
+		if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -329,6 +329,17 @@ func (f failCatFile) Stream(ctx context.Context, stdin io.Reader, w io.Writer, a
 	return f.ExecRunner.Stream(ctx, stdin, w, args...)
 }
 
+// failCatFileBlob runs git, except that the read of a blob's content fails:
+// cat-file --batch-check still finds the blob.
+type failCatFileBlob struct{ *git.ExecRunner }
+
+func (f failCatFileBlob) Run(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	if len(args) > 1 && args[0] == "cat-file" && args[1] == "blob" {
+		return nil, nil, errors.New("exit 128")
+	}
+	return f.ExecRunner.Run(ctx, args...)
+}
+
 // A password added under an existing spring.datasource block names its
 // service only in the parent keys above the hunk. The staged and history
 // scans read the post-image to find them, as the scan of the tracked files
@@ -358,6 +369,11 @@ func TestSecretPatternsRule_YAMLParentsAboveTheHunk(t *testing.T) {
 	t.Run("cat-file fails", func(t *testing.T) {
 		if _, err := evaluate(t, failCatFile{exec}, policy.Input{Staged: true}); err == nil || !strings.Contains(err.Error(), "exit 128") {
 			t.Errorf("err = %v, want the cat-file error", err)
+		}
+	})
+	t.Run("the read of the blob fails", func(t *testing.T) {
+		if _, err := evaluate(t, failCatFileBlob{exec}, policy.Input{Staged: true}); err == nil || !strings.Contains(err.Error(), "read blob") {
+			t.Errorf("err = %v, want the error of the blob read", err)
 		}
 	})
 	repo.Commit("add password")

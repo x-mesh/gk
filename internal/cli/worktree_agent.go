@@ -21,6 +21,7 @@ import (
 	"github.com/x-mesh/gk/internal/branchparent"
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
+	ghapi "github.com/x-mesh/gk/internal/github"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -106,6 +107,8 @@ const (
 	reasonMerged              cleanupReason = "merged"
 	reasonSquashMerged        cleanupReason = "squash-merged"
 	reasonUnmerged            cleanupReason = "unmerged"
+	reasonPRBase              cleanupReason = "pr-base"
+	reasonPRUnchecked         cleanupReason = "pr-unchecked"
 	reasonRepoUnreadable      cleanupReason = "repo-unreadable"
 )
 
@@ -120,7 +123,45 @@ type worktreeCleanupOpts struct {
 	// scanned holds the per-path status gk worktree list already ran, so a
 	// list classifies without a second git status per worktree.
 	scanned map[string]worktreeListStatus
+	// prSource opens a merged-PR lookup for one repository. Only gk worktree
+	// cleanup sets it, so gk worktree list never calls GitHub.
+	prSource prSourceFunc
+	// prBases, prErr and prRemote are prSource's result for the repository
+	// being classified, filled in by collectWorktreeCleanup.
+	prBases  prBaseLookup
+	prErr    error
+	prRemote string
 }
+
+// prBaseLookup returns the base branches of branch's merged pull requests.
+type prBaseLookup func(ctx context.Context, branch string) ([]string, error)
+
+type prSourceFunc func(ctx context.Context, runner git.Runner, cfg *config.Config) (prBaseLookup, error)
+
+// githubPRSource reads merged pull requests from GitHub. The token is
+// resolved once per run; the owner/repo slug once per repository.
+func githubPRSource() prSourceFunc {
+	client := &ghapi.Client{Token: ghapi.ResolveToken()}
+	return func(ctx context.Context, runner git.Runner, cfg *config.Config) (prBaseLookup, error) {
+		var c config.Config
+		if cfg != nil {
+			c = *cfg
+		}
+		owner, repo, err := currentRepoSlug(ctx, c, runner)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, branch string) ([]string, error) {
+			ctx, cancel := context.WithTimeout(ctx, prLookupTimeout)
+			defer cancel()
+			return client.MergedPRBases(ctx, owner, repo, owner+":"+branch)
+		}, nil
+	}
+}
+
+// prLookupTimeout bounds one merged-PR request so an unreachable GitHub
+// cannot stall cleanup; a timeout keeps the worktree as unmerged.
+const prLookupTimeout = 10 * time.Second
 
 type worktreeCleanupEntry struct {
 	Path          string            `json:"path"`
@@ -546,6 +587,9 @@ func runWorktreeCleanup(cmd *cobra.Command, args []string) error {
 	opts.deleteBranches, _ = cmd.Flags().GetBool("delete-branches")
 	opts.forceStaleLocks, _ = cmd.Flags().GetBool("force-stale-locks")
 	opts.discardDirty, _ = cmd.Flags().GetBool("discard-dirty")
+	if opts.merged {
+		opts.prSource = githubPRSource()
+	}
 
 	if interactive {
 		switch {
@@ -716,6 +760,13 @@ func collectWorktreeCleanup(ctx context.Context, runner *git.ExecRunner, cfg *co
 	var mergeBase string
 	if opts.merged {
 		mergeBase = finishBaseBranch(ctx, runner, cfg)
+		if opts.prSource != nil {
+			opts.prBases, opts.prErr = opts.prSource(ctx, runner, cfg)
+			opts.prRemote = "origin"
+			if cfg != nil && cfg.Remote != "" {
+				opts.prRemote = cfg.Remote
+			}
+		}
 	}
 
 	// Each verdict costs several sequential git calls (parent config, merge
@@ -868,19 +919,20 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 		if target == e.Branch {
 			return skip(reasonTargetIsSelf)
 		}
-		if isAncestor(ctx, runner, e.Branch, target) {
-			row.note(reasonMerged)
-		} else {
-			// A squash merge never becomes an ancestor; the content test
-			// (merging into target changes nothing) is the proof that the
-			// work landed. Check errors degrade to the old "unmerged" skip
-			// — under-claiming keeps the worktree, never removes one.
-			ok, _ := branchclean.EffectivelyMerged(ctx, runner, target, e.Branch)
-			if !ok {
+		how, ok := cleanupMergedInto(ctx, runner, e.Branch, target)
+		if !ok {
+			prTarget, prHow, checked := cleanupMergedViaPR(ctx, runner, opts, e.Branch, target)
+			if prTarget == "" {
+				if !checked {
+					row.note(reasonPRUnchecked)
+				}
 				return skip(reasonUnmerged)
 			}
-			row.note(reasonSquashMerged)
+			row.Target = prTarget
+			row.note(reasonPRBase)
+			how = prHow
 		}
+		row.note(how)
 	}
 
 	row.Action = cleanupActionRemove
@@ -949,6 +1001,67 @@ func cleanupWorktreeStatus(ctx context.Context, path string, scanned map[string]
 		st = readWorktreeListStatus(ctx, path)
 	}
 	return st, st.err
+}
+
+// cleanupMergedInto reports whether branch's work is in ref: as an ancestor,
+// or by the content test for a squash merge, which never becomes one. Check
+// errors count as unmerged — under-claiming keeps the worktree, never
+// removes one.
+func cleanupMergedInto(ctx context.Context, runner git.Runner, branch, ref string) (cleanupReason, bool) {
+	if isAncestor(ctx, runner, branch, ref) {
+		return reasonMerged, true
+	}
+	if ok, _ := branchclean.EffectivelyMerged(ctx, runner, ref, branch); ok {
+		return reasonSquashMerged, true
+	}
+	return "", false
+}
+
+// cleanupMergedViaPR checks branch against the bases of its merged pull
+// requests, for a branch whose gk-parent is missing or out of date (a stacked
+// branch whose parent PR merged first gets retargeted to develop on GitHub).
+// The PR only names candidate refs; the same ancestor and content tests are
+// the proof, so a closed-unmerged PR never counts. Each base is read as
+// <remote>/<base>, else the local branch, without fetching. checked is false
+// when no lookup could run: the lookup is off, the repository is not on
+// GitHub, or the request failed.
+func cleanupMergedViaPR(ctx context.Context, runner git.Runner, opts worktreeCleanupOpts, branch, target string) (ref string, how cleanupReason, checked bool) {
+	if opts.prSource == nil {
+		return "", "", true
+	}
+	if opts.prErr != nil || opts.prBases == nil {
+		return "", "", false
+	}
+	bases, err := opts.prBases(ctx, branch)
+	if err != nil {
+		return "", "", false
+	}
+	for _, base := range bases {
+		if base == branch {
+			continue
+		}
+		ref := prBaseRef(ctx, runner, opts.prRemote, base)
+		if ref == "" || ref == target {
+			continue
+		}
+		if how, ok := cleanupMergedInto(ctx, runner, branch, ref); ok {
+			return ref, how, true
+		}
+	}
+	return "", "", true
+}
+
+// prBaseRef names the local ref for a PR base: the remote-tracking ref,
+// which follows the merge more closely than a local branch nobody pulled,
+// else the local branch. "" when neither exists.
+func prBaseRef(ctx context.Context, runner git.Runner, remote, base string) string {
+	if remote != "" && git.RefExists(ctx, runner, "refs/remotes/"+remote+"/"+base) {
+		return remote + "/" + base
+	}
+	if git.RefExists(ctx, runner, "refs/heads/"+base) {
+		return base
+	}
+	return ""
 }
 
 func cleanupMergeTarget(ctx context.Context, runner git.Runner, base, branch string) string {

@@ -3130,6 +3130,18 @@ With `--json` (or `GK_AGENT=1`) the result is
 untracked paths); a candidate that will also delete lockfiles carries
 `disposable`.
 
+If a branch is not merged into its parent/base, cleanup reads the merged pull
+requests of the branch on GitHub. It checks the branch against the base of
+each merged pull request with the same ancestor and merge-tree checks. A
+stacked branch can need this check: GitHub moves its pull request to
+`develop` when the parent pull request merges first. Cleanup reads each base
+as `<remote>/<base>`, else as the local branch, and does not fetch. A row
+that passes this check has the reason `pr-base`, and its `target` is that
+ref. A pull request closed without a merge is not evidence. If cleanup cannot
+read the pull requests (no token, a failed request, or a remote that is not
+on github.com), the branch stays unmerged with the reason `pr-unchecked`.
+`gk worktree list` does not read pull requests.
+
 ### List columns
 
 `gk worktree list` is built around one question — *can I delete this worktree?*

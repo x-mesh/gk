@@ -151,6 +151,9 @@ func cleanupSkipNote(s worktreeCleanupEntry) string {
 		return string(reason) + ": " + s.Error
 	}
 	if note, ok := cleanupSkipNotes[reason]; ok {
+		if reason == reasonUnmerged && cleanupHasReason(s, reasonPRUnchecked) {
+			note += "; merged pull requests not checked"
+		}
 		return string(reason) + " (" + note + ")"
 	}
 	return string(reason)

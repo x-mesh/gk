@@ -3140,6 +3140,10 @@ that passes this check has the reason `pr-base`, and its `target` is that
 ref. A pull request closed without a merge is not evidence. If cleanup cannot
 read the pull requests (no token, a failed request, or a remote that is not
 on github.com), the branch stays unmerged with the reason `pr-unchecked`.
+If a merged pull request exists but no local ref holds the work, the branch
+stays unmerged with the reason `pr-unverified`. Usually the base ref is old:
+run `git fetch` and run cleanup again. The same reason shows when the branch
+got new commits after the merge.
 `gk worktree list` does not read pull requests.
 
 ### List columns

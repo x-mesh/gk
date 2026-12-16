@@ -109,6 +109,7 @@ const (
 	reasonUnmerged            cleanupReason = "unmerged"
 	reasonPRBase              cleanupReason = "pr-base"
 	reasonPRUnchecked         cleanupReason = "pr-unchecked"
+	reasonPRUnverified        cleanupReason = "pr-unverified"
 	reasonRepoUnreadable      cleanupReason = "repo-unreadable"
 )
 
@@ -921,10 +922,10 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 		}
 		how, ok := cleanupMergedInto(ctx, runner, e.Branch, target)
 		if !ok {
-			prTarget, prHow, checked := cleanupMergedViaPR(ctx, runner, opts, e.Branch, target)
+			prTarget, prHow, prNote := cleanupMergedViaPR(ctx, runner, opts, e.Branch, target)
 			if prTarget == "" {
-				if !checked {
-					row.note(reasonPRUnchecked)
+				if prNote != "" {
+					row.note(prNote)
 				}
 				return skip(reasonUnmerged)
 			}
@@ -1022,33 +1023,38 @@ func cleanupMergedInto(ctx context.Context, runner git.Runner, branch, ref strin
 // branch whose parent PR merged first gets retargeted to develop on GitHub).
 // The PR only names candidate refs; the same ancestor and content tests are
 // the proof, so a closed-unmerged PR never counts. Each base is read as
-// <remote>/<base>, else the local branch, without fetching. checked is false
-// when no lookup could run: the lookup is off, the repository is not on
-// GitHub, or the request failed.
-func cleanupMergedViaPR(ctx context.Context, runner git.Runner, opts worktreeCleanupOpts, branch, target string) (ref string, how cleanupReason, checked bool) {
+// <remote>/<base>, else the local branch, without fetching.
+//
+// When no ref proves the merge, note says why: reasonPRUnchecked when no
+// lookup could run (the repository is not on GitHub, or the request failed),
+// reasonPRUnverified when a merged PR exists but no local ref holds the work
+// (the base is stale or missing until a fetch, or the branch moved after the
+// merge). note is "" when the branch has no merged PR or the lookup is off.
+func cleanupMergedViaPR(ctx context.Context, runner git.Runner, opts worktreeCleanupOpts, branch, target string) (ref string, how, note cleanupReason) {
 	if opts.prSource == nil {
-		return "", "", true
+		return "", "", ""
 	}
 	if opts.prErr != nil || opts.prBases == nil {
-		return "", "", false
+		return "", "", reasonPRUnchecked
 	}
 	bases, err := opts.prBases(ctx, branch)
 	if err != nil {
-		return "", "", false
+		return "", "", reasonPRUnchecked
 	}
 	for _, base := range bases {
 		if base == branch {
 			continue
 		}
+		note = reasonPRUnverified
 		ref := prBaseRef(ctx, runner, opts.prRemote, base)
 		if ref == "" || ref == target {
 			continue
 		}
 		if how, ok := cleanupMergedInto(ctx, runner, branch, ref); ok {
-			return ref, how, true
+			return ref, how, ""
 		}
 	}
-	return "", "", true
+	return "", "", note
 }
 
 // prBaseRef names the local ref for a PR base: the remote-tracking ref,

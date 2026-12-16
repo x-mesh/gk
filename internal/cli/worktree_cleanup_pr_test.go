@@ -78,24 +78,31 @@ func TestWorktreeCleanup_MergedPRBase(t *testing.T) {
 			wantReasons:   []string{"pr-base", "merged"},
 		},
 		{
-			name:        "PR base equal to the target adds nothing",
-			source:      fixedPRSource([]string{"main"}, nil, nil),
+			name:        "no merged PR says nothing about PRs",
+			source:      fixedPRSource(nil, nil, nil),
 			wantTarget:  "main",
 			wantReasons: []string{"unmerged"},
+			noReasons:   []string{"pr-unchecked", "pr-unverified", "pr-base"},
+		},
+		{
+			name:        "PR merged into a target that lacks the work is unverified",
+			source:      fixedPRSource([]string{"main"}, nil, nil),
+			wantTarget:  "main",
+			wantReasons: []string{"pr-unverified", "unmerged"},
 			noReasons:   []string{"pr-unchecked", "pr-base"},
 		},
 		{
-			name:        "PR base without the work stays unmerged",
+			name:        "PR base without the work is unverified",
 			source:      fixedPRSource([]string{"release"}, nil, nil),
 			wantTarget:  "main",
-			wantReasons: []string{"unmerged"},
+			wantReasons: []string{"pr-unverified", "unmerged"},
 			noReasons:   []string{"pr-unchecked"},
 		},
 		{
-			name:        "PR base missing locally stays unmerged",
+			name:        "PR base missing locally is unverified",
 			source:      fixedPRSource([]string{"gone"}, nil, nil),
 			wantTarget:  "main",
-			wantReasons: []string{"unmerged"},
+			wantReasons: []string{"pr-unverified", "unmerged"},
 			noReasons:   []string{"pr-unchecked"},
 		},
 		{
@@ -103,6 +110,7 @@ func TestWorktreeCleanup_MergedPRBase(t *testing.T) {
 			source:      fixedPRSource(nil, errors.New("rate limited"), nil),
 			wantTarget:  "main",
 			wantReasons: []string{"pr-unchecked", "unmerged"},
+			noReasons:   []string{"pr-unverified"},
 		},
 		{
 			name:        "repository not on GitHub is reported",
@@ -194,9 +202,13 @@ func TestWorktreeCleanup_MergedPRBaseDeletesBranch(t *testing.T) {
 	}
 }
 
-func TestCleanupSkipNote_PRUnchecked(t *testing.T) {
+func TestCleanupSkipNote_PRNotes(t *testing.T) {
 	row := worktreeCleanupEntry{Reasons: []string{"clean", "pr-unchecked", "unmerged"}, verdict: reasonUnmerged}
 	if got := cleanupSkipNote(row); !strings.Contains(got, "merged pull requests not checked") {
+		t.Errorf("note = %q", got)
+	}
+	row.Reasons = []string{"clean", "pr-unverified", "unmerged"}
+	if got := cleanupSkipNote(row); !strings.Contains(got, "fetch and run again") {
 		t.Errorf("note = %q", got)
 	}
 	row.Reasons = []string{"clean", "unmerged"}

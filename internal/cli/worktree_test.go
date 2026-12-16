@@ -1992,7 +1992,9 @@ func TestWorktreeAdd_RecordsParent(t *testing.T) {
 }
 
 // recordWorktreeParent only records local-branch bases; everything else
-// (remote refs, SHAs, detached HEAD) must silently record nothing.
+// (refs of unknown remotes, SHAs, detached HEAD) must silently record
+// nothing. Remote-tracking bases are covered by
+// TestRecordWorktreeParent_RemoteTrackingBase.
 func TestRecordWorktreeParent_SkipsNonLocalBase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test skipped in short mode")
@@ -2021,6 +2023,56 @@ func TestRecordWorktreeParent_SkipsNonLocalBase(t *testing.T) {
 	recordWorktreeParent(ctx, runner, "feat/x", "refs/heads/main")
 	if got := strings.TrimSpace(repo.RunGit("config", "branch.feat/x.gk-parent")); got != "main" {
 		t.Errorf("gk-parent = %q, want main", got)
+	}
+}
+
+// A branch cut from a remote-tracking ref records the local branch of the
+// same name, so cleanup judges it against develop instead of the trunk. A
+// remote ref with no local counterpart still records nothing.
+func TestRecordWorktreeParent_RemoteTrackingBase(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	repo := testutil.NewRepo(t)
+	repo.AddRemote("origin", t.TempDir())
+	head := strings.TrimSpace(repo.RunGit("rev-parse", "HEAD"))
+	repo.RunGit("update-ref", "refs/remotes/origin/develop", head)
+	repo.RunGit("update-ref", "refs/remotes/origin/release", head)
+	repo.CreateBranch("develop")
+	repo.Checkout("main")
+	runner := &git.ExecRunner{Dir: repo.Dir}
+	ctx := context.Background()
+
+	cases := []struct {
+		branch, from, want string
+	}{
+		{"feat/a", "origin/develop", "develop"},
+		{"feat/b", "refs/remotes/origin/develop", "develop"},
+		{"feat/c", "origin/release", ""},
+	}
+	for _, tc := range cases {
+		repo.RunGit("branch", tc.branch, head)
+		if got := predictWorktreeParent(ctx, runner, tc.from); tc.want != "" && got != tc.want {
+			t.Errorf("predictWorktreeParent(%q) = %q, want %q", tc.from, got, tc.want)
+		}
+		recordWorktreeParent(ctx, runner, tc.branch, tc.from)
+		out, err := repo.TryGit("config", "branch."+tc.branch+".gk-parent")
+		got := strings.TrimSpace(out)
+		if err != nil {
+			got = ""
+		}
+		if got != tc.want {
+			t.Errorf("from %q: gk-parent = %q, want %q", tc.from, got, tc.want)
+		}
+	}
+
+	// --track checks out the remote branch under its own name; mapping it
+	// to that same local branch must not record the branch as its own parent.
+	repo.RunGit("update-ref", "refs/remotes/origin/feat/t", head)
+	repo.RunGit("branch", "feat/t", head)
+	recordWorktreeParent(ctx, runner, "feat/t", "origin/feat/t")
+	if out, err := repo.TryGit("config", "branch.feat/t.gk-parent"); err == nil {
+		t.Errorf("tracked branch must not be its own parent, got %q", out)
 	}
 }
 

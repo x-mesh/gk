@@ -4,7 +4,7 @@ on:
     branches: [main, develop]
   pull_request:
 # A new push to a PR cancels the run it replaces. Runs on main and develop
-# always finish, because gk ship waits for them before it releases.
+# are not cancelled once they start: a newer push waits for the run ahead.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

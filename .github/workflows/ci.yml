@@ -19,6 +19,9 @@ jobs:
         # Matrix must satisfy the `go 1.25.0` directive in go.mod.
         go: ['1.25']
     runs-on: ${{ matrix.os }}
+    # GitHub sometimes has no macOS arm64 runner for 15 minutes and cancels
+    # the job before a step runs. That must not mark main or develop red.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6

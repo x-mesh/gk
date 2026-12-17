@@ -216,3 +216,46 @@ func TestFindOpenPRReportsNoMatch(t *testing.T) {
 		t.Fatal("found = true, want false")
 	}
 }
+
+// Only merged PRs name a base; a PR closed without merging is no evidence of
+// where the work went. Repeated bases collapse to one.
+func TestMergedPRBasesKeepsMergedOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("head"); got != "x-mesh:feat/a" {
+			t.Errorf("head = %q, want x-mesh:feat/a", got)
+		}
+		if got := r.URL.Query().Get("state"); got != "closed" {
+			t.Errorf("state = %q, want closed", got)
+		}
+		writeJSON(t, w, []map[string]any{
+			{"merged_at": "2026-12-01T00:00:00Z", "base": map[string]any{"ref": "develop"}},
+			{"merged_at": nil, "base": map[string]any{"ref": "main"}},
+			{"merged_at": "2026-11-01T00:00:00Z", "base": map[string]any{"ref": "develop"}},
+			{"merged_at": "2026-10-01T00:00:00Z", "base": map[string]any{"ref": "feat/parent"}},
+		})
+	}))
+	defer srv.Close()
+
+	c := &Client{APIBase: srv.URL, Token: "tok"}
+	got, err := c.MergedPRBases(context.Background(), "x-mesh", "gk", "x-mesh:feat/a")
+	if err != nil {
+		t.Fatalf("MergedPRBases: %v", err)
+	}
+	if strings.Join(got, ",") != "develop,feat/parent" {
+		t.Fatalf("bases = %v, want [develop feat/parent]", got)
+	}
+}
+
+// A failed request is an error, so the caller can say the PR was not checked.
+func TestMergedPRBasesReportsAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"rate limited"}`))
+	}))
+	defer srv.Close()
+
+	c := &Client{APIBase: srv.URL}
+	if _, err := c.MergedPRBases(context.Background(), "x-mesh", "gk", "x-mesh:feat/a"); err == nil {
+		t.Fatal("err = nil, want an error")
+	}
+}

@@ -2790,7 +2790,7 @@ The success line names what landed where, so the base of a new branch is never a
 
 `--dry-run` describes the plan and touches nothing — no directory, no `git worktree add`, no init — printing `would add worktree at <path> …`. With `--json` it returns the same machine-readable result (`{path, branch, parent, created, managed, dry_run, init}`) the real run emits, so an agent reads `result.path` straight from the envelope instead of scraping the success line; under `--json` the init bootstrap runs silently (its link/copy/run log would otherwise corrupt the envelope) and reports only `init: done | skipped`.
 
-A newly created branch also records its fork parent (`branch.<name>.gk-parent = <base>`), the same metadata `gk branch set-parent` writes — creation is the only moment the parent is known for certain (git's own reflog only says "Created from HEAD"). `gk status`, the `SOURCE` column, and `gk land --to` then resolve against the real parent instead of the trunk. Recording is skipped when the base is not a local branch (detached HEAD, remote ref, raw SHA) and is undone with `gk branch unset-parent`.
+A newly created branch also records its fork parent (`branch.<name>.gk-parent = <base>`), the same metadata `gk branch set-parent` writes — creation is the only moment the parent is known for certain (git's own reflog only says "Created from HEAD"). `gk status`, the `SOURCE` column, and `gk land --to` then resolve against the real parent instead of the trunk. If the base is a remote-tracking ref such as `origin/develop`, gk records the local branch of the same name (`develop`) when it exists. Recording is skipped when no local branch can be named (detached HEAD, a remote ref without a local branch, raw SHA). Undo it with `gk branch unset-parent`.
 
 ### gk worktree acquire
 
@@ -3129,6 +3129,22 @@ With `--json` (or `GK_AGENT=1`) the result is
 `--global`. In `--global` mode, each entry also has a `project` field. A `dirty` skip carries `untracked` (the
 untracked paths); a candidate that will also delete lockfiles carries
 `disposable`.
+
+If a branch is not merged into its parent/base, cleanup reads the merged pull
+requests of the branch on GitHub. It checks the branch against the base of
+each merged pull request with the same ancestor and merge-tree checks. A
+stacked branch can need this check: GitHub moves its pull request to
+`develop` when the parent pull request merges first. Cleanup reads each base
+as `<remote>/<base>`, else as the local branch, and does not fetch. A row
+that passes this check has the reason `pr-base`, and its `target` is that
+ref. A pull request closed without a merge is not evidence. If cleanup cannot
+read the pull requests (no token, a failed request, or a remote that is not
+on github.com), the branch stays unmerged with the reason `pr-unchecked`.
+If a merged pull request exists but no local ref holds the work, the branch
+stays unmerged with the reason `pr-unverified`. Usually the base ref is old:
+run `git fetch` and run cleanup again. The same reason shows when the branch
+got new commits after the merge.
+`gk worktree list` does not read pull requests.
 
 ### List columns
 

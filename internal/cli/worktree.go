@@ -1450,9 +1450,11 @@ func remoteTrackingBranch(ctx context.Context, runner git.Runner, branch string)
 // anchor without a manual `gk branch set-parent`.
 //
 // The parent is the explicit --from when it names a local branch,
-// otherwise the invoking worktree's current branch. Detached HEAD,
-// remote-tracking refs, raw SHAs, and anything else ValidateSet rejects
-// record nothing. Failures are silent: metadata is decoration, never a
+// otherwise the invoking worktree's current branch. A remote-tracking
+// --from (origin/develop) records the local branch of the same name when
+// one exists, because that is the branch the work merges back into.
+// Detached HEAD, raw SHAs, remote refs without a local counterpart, and
+// anything else ValidateSet rejects record nothing. Failures are silent: metadata is decoration, never a
 // reason to fail the add. Undo with `gk branch unset-parent`.
 func recordWorktreeParent(ctx context.Context, runner git.Runner, branch, from string) {
 	parent := predictWorktreeParent(ctx, runner, from)
@@ -1467,12 +1469,16 @@ func recordWorktreeParent(ctx context.Context, runner git.Runner, branch, from s
 }
 
 // predictWorktreeParent computes the gk-parent recordWorktreeParent would
-// write — the explicit --from (minus refs/heads/) or, absent that, the
-// invoking worktree's current branch — without persisting it. It feeds the
+// write — the explicit --from (minus refs/heads/, or mapped from a
+// remote-tracking ref to its local branch) or, absent that, the invoking
+// worktree's current branch — without persisting it. It feeds the
 // --dry-run / --json preview before git runs. Best-effort: returns "" when
 // no parent can be determined, and skips the ValidateSet check the real
 // write applies, so a previewed parent may still be dropped at write time.
 func predictWorktreeParent(ctx context.Context, runner git.Runner, from string) string {
+	if local := localBranchForRemoteRef(ctx, runner, from); local != "" {
+		return local
+	}
 	parent := strings.TrimPrefix(from, "refs/heads/")
 	if parent != "" {
 		return parent
@@ -1482,6 +1488,34 @@ func predictWorktreeParent(ctx context.Context, runner git.Runner, from string) 
 		return ""
 	}
 	return cur
+}
+
+// localBranchForRemoteRef maps a remote-tracking ref (origin/develop or
+// refs/remotes/origin/develop) to the local branch of the same name. It
+// returns "" when ref is not a remote-tracking ref of a configured remote
+// or when no such local branch exists.
+func localBranchForRemoteRef(ctx context.Context, runner git.Runner, ref string) string {
+	name := strings.TrimPrefix(ref, "refs/remotes/")
+	if name == "" || strings.HasPrefix(name, "refs/") {
+		return ""
+	}
+	out, _, err := runner.Run(ctx, "remote")
+	if err != nil {
+		return ""
+	}
+	for _, remote := range strings.Fields(string(out)) {
+		local, ok := strings.CutPrefix(name, remote+"/")
+		if !ok || local == "" {
+			continue
+		}
+		if !git.RefExists(ctx, runner, "refs/remotes/"+name) {
+			continue
+		}
+		if git.RefExists(ctx, runner, "refs/heads/"+local) {
+			return local
+		}
+	}
+	return ""
 }
 
 // worktreeAddDetail names the branch that landed in the new worktree

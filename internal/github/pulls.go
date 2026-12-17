@@ -132,6 +132,43 @@ func (c *Client) FindOpenPR(ctx context.Context, owner, repo, head, base string)
 	return payload[0].toPullRequest(), true, nil
 }
 
+// MergedPRBases returns the base branches of the merged pull requests whose
+// head is head ("owner:branch", as for FindOpenPR), newest first and without
+// duplicates. A PR closed without merging is left out: only a merge says
+// where the work went. No merged PR is a normal empty answer.
+func (c *Client) MergedPRBases(ctx context.Context, owner, repo, head string) ([]string, error) {
+	path := fmt.Sprintf("/repos/%s/%s/pulls?state=closed&per_page=30&head=%s", owner, repo, url.QueryEscape(head))
+	resp, err := c.get(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("github api returned %s: %s", resp.Status, apiErrorMessage(resp.Body))
+	}
+
+	var payload []struct {
+		MergedAt *string `json:"merged_at"`
+		Base     struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("decode pull request list: %w", err)
+	}
+	var bases []string
+	seen := map[string]bool{}
+	for _, p := range payload {
+		if p.MergedAt == nil || p.Base.Ref == "" || seen[p.Base.Ref] {
+			continue
+		}
+		seen[p.Base.Ref] = true
+		bases = append(bases, p.Base.Ref)
+	}
+	return bases, nil
+}
+
 // pullRequestJSON mirrors the fields of GitHub's pull-request payload gk uses.
 type pullRequestJSON struct {
 	Number  int    `json:"number"`

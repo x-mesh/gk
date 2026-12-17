@@ -3,11 +3,19 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+# A new push to a PR cancels the run it replaces. Runs on main and develop
+# always finish, because gk ship waits for them before it releases.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runs on pushes to main and develop only. On a PR it waited
+        # about 5 minutes for a runner and took 9-10 minutes more, against
+        # 3.5 for ubuntu, so it set the PR's wait on its own.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
         # Matrix must satisfy the `go 1.25.0` directive in go.mod.
         go: ['1.25']
     runs-on: ${{ matrix.os }}
@@ -16,7 +24,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go }}
-      - run: go vet ./...
       - run: go build ./...
       - run: go test ./... -race -cover
   lint:

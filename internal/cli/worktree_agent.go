@@ -1224,7 +1224,9 @@ func isSubmoduleRemoveRefusal(msg string) bool {
 // cleanupProgress is where cleanup prints each removal: the command's
 // output, or nowhere when --json carries the result instead.
 // cleanupOutsideAnyRepo reports whether err means git searched the working
-// directory and every parent without finding a repository. An explicit --repo
+// directory and every parent without finding a repository. git ends that
+// search at a filesystem boundary too, such as a tmpfs /tmp, and then names
+// the mount point instead of "the parent directories". An explicit --repo
 // or GIT_DIR names a repository the user meant, and git reports a bad one with
 // the same "not a git repository" text; widening that failure to every project
 // would turn a typo into a removal across all of them.
@@ -1237,7 +1239,8 @@ func cleanupOutsideAnyRepo(cmd *cobra.Command, err error) bool {
 	if errors.As(err, &exitErr) {
 		msg += exitErr.Stderr
 	}
-	return strings.Contains(msg, "(or any of the parent directories)")
+	return strings.Contains(msg, "(or any of the parent directories)") ||
+		strings.Contains(msg, "(or any parent up to mount point ")
 }
 
 // startCleanupSpinner covers the silent verdict pass, which takes seconds on a

@@ -2985,6 +2985,21 @@ safe default skips the current worktree, dirty worktrees, live locks, protected
 branches, detached/bare entries, and branches not merged into their `gk-parent`
 or base.
 
+`--detached` also removes a detached worktree when a local branch, a tag, or a
+remote-tracking ref contains its HEAD commit, so no commit is lost. Cleanup
+keeps a detached worktree whose HEAD no ref contains, with the reason
+`detached-unreachable`. A candidate shows the reason `detached-reachable`.
+Cleanup also keeps a detached worktree with a git operation in progress, with
+the reason `in-progress`: a bisect, a rebase, a merge, a cherry-pick, or a
+revert. A paused `gk bisect` leaves its worktree clean, unlocked, and on a
+commit of a branch, so the ref check alone would remove it. The
+dirty and lock checks still apply. `--merged` does not apply, because a
+detached HEAD has no branch to compare. With `--stale`, the age is the last
+time HEAD moved in that worktree, read from its HEAD reflog, and not the age of
+the commit. A worktree that checks out an old commit today is fresh.
+`--delete-branches` does not apply, because there is no branch. In `--json`, a
+detached row carries `head`, and the report names it `detached <commit>`.
+
 A worktree whose **only** change is untracked, regenerable files — package-manager
 lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`,
 `bun.lockb`) and `.DS_Store` — is not treated as dirty. Cleanup lists those files
@@ -2998,7 +3013,9 @@ If the directory of a worktree is already gone (`[prunable]` in
 removes this registration also when the branch is not merged or not old enough,
 because no file and no commit is lost. Cleanup keeps the branch of such a
 worktree, even with `--delete-branches`. The rules for the current worktree,
-detached worktrees, and protected branches still apply. In `--json`, the reason
+detached worktrees, and protected branches still apply. With `--detached`, the
+registration of a detached worktree is removed only when a ref contains its
+HEAD commit. In `--json`, the reason
 is `prunable` and the action is `prune-record`. Cleanup does this only when the
 parent directory of the worktree still exists. git also marks a worktree on a
 volume that is not mounted as prunable. Cleanup cannot read the status of such
@@ -3090,6 +3107,7 @@ one measurement, 55 worktrees with 49 GiB of files took about 1.5 seconds.
 gk worktree cleanup --merged --stale 7d --json
 gk worktree cleanup --merged --stale 7d --delete-branches -y
 gk worktree cleanup --global --stale 14d
+gk worktree cleanup --global --detached --stale 7d -y
 ```
 
 With `--global`, cleanup scans every project under `worktree.base` (default

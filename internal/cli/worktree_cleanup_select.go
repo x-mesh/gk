@@ -434,8 +434,7 @@ func cleanupSelectLoss(ctx context.Context, runner git.Runner, r *cleanupSelectR
 		}
 	}
 	if r.detached && r.head != "" {
-		out, _, err := runner.Run(ctx, "for-each-ref", "--contains", r.head, "--count=1", "--format=%(refname)", "refs/heads", "refs/tags", "refs/remotes")
-		if err == nil && strings.TrimSpace(string(out)) == "" {
+		if onRef, err := commitOnAnyRef(ctx, runner, r.head); err == nil && !onRef {
 			losses = append(losses, "detached HEAD "+shortWorktreeHead(r.head)+" is on no branch or tag")
 		}
 	}

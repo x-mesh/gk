@@ -22,6 +22,7 @@ import (
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
 	ghapi "github.com/x-mesh/gk/internal/github"
+	"github.com/x-mesh/gk/internal/gitstate"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -88,6 +89,9 @@ const (
 	reasonCurrent             cleanupReason = "current"
 	reasonBare                cleanupReason = "bare"
 	reasonDetached            cleanupReason = "detached"
+	reasonDetachedReachable   cleanupReason = "detached-reachable"
+	reasonDetachedUnreachable cleanupReason = "detached-unreachable"
+	reasonInProgress          cleanupReason = "in-progress"
 	reasonNoBranch            cleanupReason = "no-branch"
 	reasonProtected           cleanupReason = "protected"
 	reasonLockedLive          cleanupReason = "locked-live"
@@ -120,7 +124,10 @@ type worktreeCleanupOpts struct {
 	deleteBranches  bool
 	forceStaleLocks bool
 	discardDirty    bool
-	stale           time.Duration
+	// detached lets a detached worktree become a candidate when a branch,
+	// tag, or remote-tracking ref holds its HEAD commit.
+	detached bool
+	stale    time.Duration
 	// scanned holds the per-path status gk worktree list already ran, so a
 	// list classifies without a second git status per worktree.
 	scanned map[string]worktreeListStatus
@@ -168,6 +175,7 @@ type worktreeCleanupEntry struct {
 	Path          string            `json:"path"`
 	Project       string            `json:"project,omitempty"`
 	Branch        string            `json:"branch,omitempty"`
+	Head          string            `json:"head,omitempty"`
 	Target        string            `json:"target,omitempty"`
 	Action        cleanupAction     `json:"action,omitempty"`
 	Reasons       []string          `json:"reasons,omitempty"`
@@ -510,6 +518,13 @@ safe default skips the current worktree, dirty trees, live locks, protected
 branches, detached/bare worktrees, and branches that are not merged into their
 gk-parent or base. The report names the reason for every kept worktree.
 
+Pass --detached to also remove a detached worktree when a branch, tag, or
+remote-tracking ref holds its HEAD commit, so no commit is lost. A detached
+HEAD that no ref holds is kept as detached-unreachable, and one with a git
+operation in progress, such as a paused gk bisect, as in-progress. The dirty
+and lock checks still apply, --merged does not, and with --stale the age is the last
+time HEAD moved in that worktree.
+
 A branch that never moved since it was created is kept as unstarted, even
 though it counts as merged: its worktree is often a workspace that an agent
 opened a moment ago. With --stale, cleanup removes an unstarted worktree
@@ -537,8 +552,8 @@ If the directory of a worktree is already gone ([prunable] in gk worktree
 list), only its registration in .git/worktrees is left. Cleanup removes that
 registration even if the branch is not merged or not old enough, because no
 file and no commit is lost. It never deletes the branch of such a worktree,
-even with --delete-branches. The current worktree, detached worktrees, and
-protected branches stay excluded.
+even with --delete-branches. The current worktree, detached worktrees (without
+--detached), and protected branches stay excluded.
 
 Outside a repository, cleanup works on every project under worktree.base, as
 with -g, and a note says so. This applies to the report and to -y. -i needs a
@@ -548,6 +563,7 @@ repository.`,
 	}
 	c.Flags().Bool("merged", true, "only remove worktrees whose branch is merged into its parent/base (not applied to [prunable] registrations)")
 	c.Flags().String("stale", "", "only remove worktrees whose branch tip is older than this age, e.g. 7d, 12h (not applied to [prunable] registrations)")
+	c.Flags().Bool("detached", false, "also remove detached worktrees whose HEAD commit a branch, tag, or remote-tracking ref holds")
 	c.Flags().Bool("delete-branches", false, "delete the local branch after removing its worktree (never for [prunable] registrations)")
 	c.Flags().BoolP("yes", "y", false, "perform removals; without this, cleanup only reports candidates")
 	c.Flags().BoolP("interactive", "i", false, "choose the worktrees to remove in a checkbox list that shows each one's size (needs a terminal)")
@@ -586,6 +602,7 @@ func runWorktreeCleanup(cmd *cobra.Command, args []string) error {
 	opts := worktreeCleanupOpts{stale: stale}
 	opts.merged, _ = cmd.Flags().GetBool("merged")
 	opts.deleteBranches, _ = cmd.Flags().GetBool("delete-branches")
+	opts.detached, _ = cmd.Flags().GetBool("detached")
 	opts.forceStaleLocks, _ = cmd.Flags().GetBool("force-stale-locks")
 	opts.discardDirty, _ = cmd.Flags().GetBool("discard-dirty")
 	if opts.merged {
@@ -814,6 +831,9 @@ func collectWorktreeCleanup(ctx context.Context, runner *git.ExecRunner, cfg *co
 // cleanup removes it.
 func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e WorktreeEntry, opts worktreeCleanupOpts, protected map[string]bool, meta map[string]worktreeBranchMeta, mergeBase, current string) (worktreeCleanupEntry, bool) {
 	row := worktreeCleanupEntry{Path: e.Path, Branch: e.Branch, Locked: e.Locked}
+	if e.Detached {
+		row.Head = e.Head
+	}
 	skip := func(reason cleanupReason) (worktreeCleanupEntry, bool) {
 		row.note(reason)
 		row.verdict = reason
@@ -824,8 +844,9 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 		return skip(reasonCurrent)
 	case e.Bare:
 		return skip(reasonBare)
-	case e.Detached:
+	case e.Detached && !opts.detached:
 		return skip(reasonDetached)
+	case e.Detached:
 	case e.Branch == "":
 		return skip(reasonNoBranch)
 	case protected[e.Branch] || isProtectedBranchName(e.Branch, nil):
@@ -848,6 +869,35 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 			return skip(reasonLockedStale)
 		}
 		row.note(reasonLockedStale)
+	}
+
+	// Checked before the prunable shortcut: dropping the registration of a
+	// detached worktree also drops the only ref to a commit that no branch,
+	// tag, or remote ref holds.
+	if e.Detached {
+		// A paused gk bisect keeps its detached worktree clean, unlocked,
+		// and on a ref between two gk invocations, as does a rebase stopped
+		// at an edit; removing it would end that operation.
+		if !e.Prunable {
+			st, err := gitstate.Detect(ctx, e.Path)
+			if err != nil {
+				row.Error = err.Error()
+				return skip(reasonStatusUnreadable)
+			}
+			if st.Kind != gitstate.StateNone {
+				row.note(cleanupReason(st.Kind.String()))
+				return skip(reasonInProgress)
+			}
+		}
+		onRef, err := commitOnAnyRef(ctx, runner, e.Head)
+		if err != nil {
+			row.Error = err.Error()
+			return skip(reasonStatusUnreadable)
+		}
+		if !onRef {
+			return skip(reasonDetachedUnreachable)
+		}
+		row.note(reasonDetachedReachable)
 	}
 
 	// git also marks a worktree on an unmounted volume prunable. Only when
@@ -885,6 +935,26 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 		}
 	} else {
 		row.note(reasonClean)
+	}
+
+	if e.Detached {
+		// No branch means no merge target and nothing to delete: the ref
+		// check above already proved that no commit is lost.
+		moved, ok := worktreeHeadMovedAt(ctx, e.Path)
+		if ok {
+			row.Age = shortAge(moved)
+		}
+		if opts.stale > 0 {
+			if !ok {
+				return skip(reasonAgeUnknown)
+			}
+			if time.Since(moved) < opts.stale {
+				return skip(reasonFresh)
+			}
+			row.note(reasonStale)
+		}
+		row.Action = cleanupActionRemove
+		return row, true
 	}
 
 	// A branch that never moved since it was created has no work of its
@@ -951,7 +1021,13 @@ type reflogEntry struct {
 // branchReflog reads the reflog of branch, newest entry first. ok is false
 // when git cannot read it.
 func branchReflog(ctx context.Context, runner git.Runner, branch string) ([]reflogEntry, bool) {
-	out, _, err := runner.Run(ctx, "reflog", "show", "--date=unix", "--format=%gd%x00%gs", "refs/heads/"+branch)
+	return readReflog(ctx, runner, "refs/heads/"+branch)
+}
+
+// readReflog reads the reflog of ref, newest entry first. ok is false when
+// git cannot read it.
+func readReflog(ctx context.Context, runner git.Runner, ref string) ([]reflogEntry, bool) {
+	out, _, err := runner.Run(ctx, "reflog", "show", "--date=unix", "--format=%gd%x00%gs", ref)
 	if err != nil {
 		return nil, false
 	}
@@ -969,6 +1045,30 @@ func branchReflog(ctx context.Context, runner git.Runner, branch string) ([]refl
 		entries = append(entries, reflogEntry{at: time.Unix(secs, 0), subject: subject})
 	}
 	return entries, true
+}
+
+// worktreeHeadMovedAt returns the last time HEAD moved in the worktree at
+// path, from its own HEAD reflog. ok is false when the reflog is missing or
+// empty.
+func worktreeHeadMovedAt(ctx context.Context, path string) (time.Time, bool) {
+	entries, ok := readReflog(ctx, &git.ExecRunner{Dir: path}, "HEAD")
+	if !ok || len(entries) == 0 {
+		return time.Time{}, false
+	}
+	return entries[0].at, true
+}
+
+// commitOnAnyRef reports whether a local branch, a tag, or a remote-tracking
+// ref contains commit, so dropping a detached HEAD at it loses no commit.
+func commitOnAnyRef(ctx context.Context, runner git.Runner, commit string) (bool, error) {
+	if commit == "" {
+		return false, fmt.Errorf("detached HEAD commit unknown")
+	}
+	out, stderr, err := runner.Run(ctx, "for-each-ref", "--contains", commit, "--count=1", "--format=%(refname)", "refs/heads", "refs/tags", "refs/remotes")
+	if err != nil {
+		return false, fmt.Errorf("check refs containing %s: %s: %w", shortWorktreeHead(commit), strings.TrimSpace(string(stderr)), err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 func isBranchCreation(e reflogEntry) bool {
@@ -1087,7 +1187,11 @@ func applyWorktreeCleanup(ctx context.Context, progress io.Writer, runner *git.E
 				failed = append(failed, c)
 				continue
 			}
-			fmt.Fprintf(progress, "pruned record %s (directory was gone; branch %s kept)\n", c.Path, c.Branch)
+			if c.Branch == "" {
+				fmt.Fprintf(progress, "pruned record %s (directory was gone; %s)\n", c.Path, cleanupRowLabel(c))
+			} else {
+				fmt.Fprintf(progress, "pruned record %s (directory was gone; branch %s kept)\n", c.Path, c.Branch)
+			}
 			removed = append(removed, c)
 			continue
 		}

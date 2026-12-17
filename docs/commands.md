@@ -2988,7 +2988,11 @@ or base.
 `--detached` also removes a detached worktree when a local branch, a tag, or a
 remote-tracking ref contains its HEAD commit, so no commit is lost. Cleanup
 keeps a detached worktree whose HEAD no ref contains, with the reason
-`detached-unreachable`. A candidate shows the reason `detached-reachable`. The
+`detached-unreachable`. A candidate shows the reason `detached-reachable`.
+Cleanup also keeps a detached worktree with a git operation in progress, with
+the reason `in-progress`: a bisect, a rebase, a merge, a cherry-pick, or a
+revert. A paused `gk bisect` leaves its worktree clean, unlocked, and on a
+commit of a branch, so the ref check alone would remove it. The
 dirty and lock checks still apply. `--merged` does not apply, because a
 detached HEAD has no branch to compare. With `--stale`, the age is the last
 time HEAD moved in that worktree, read from its HEAD reflog, and not the age of

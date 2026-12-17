@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `gk worktree cleanup --detached` removes a detached worktree when a local branch, a tag, or a remote-tracking ref contains its HEAD commit, so no commit is lost. Before, cleanup kept every detached worktree, and only `-i` could remove them, one repository at a time. A detached worktree whose HEAD no ref contains is kept with the reason `detached-unreachable`. The dirty and lock checks still apply, and with `--stale` the age is the last time HEAD moved in the worktree, not the age of the commit. The flag works with `-g`. The report now names a detached row `detached <commit>` instead of an empty `()`, and `--json` adds `head`. ([docs/commands.md](docs/commands.md#gk-worktree-cleanup))
+- `gk worktree cleanup --detached` removes a detached worktree when a local branch, a tag, or a remote-tracking ref contains its HEAD commit, so no commit is lost. Before, cleanup kept every detached worktree, and only `-i` could remove them, one repository at a time. A detached worktree whose HEAD no ref contains is kept with the reason `detached-unreachable`, and one with a git operation in progress, such as a paused `gk bisect`, with the reason `in-progress`. The dirty and lock checks still apply, and with `--stale` the age is the last time HEAD moved in the worktree, not the age of the commit. The flag works with `-g`. The report now names a detached row `detached <commit>` instead of an empty `()`, and `--json` adds `head`. ([docs/commands.md](docs/commands.md#gk-worktree-cleanup))
 
 ### Fixed
 

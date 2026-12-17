@@ -51,6 +51,13 @@ func TestWorktreeCleanup_Detached(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	runner := &git.ExecRunner{Dir: repo.Dir}
 	cfg := &config.Config{BaseBranch: "main"}
+	for _, msg := range []string{"two", "three", "four"} {
+		repo.RunGit("commit", "--allow-empty", "-m", msg)
+	}
+
+	// A paused manual gk bisect: clean, unlocked, and on a commit of main.
+	bisecting := addDetachedWorktree(t, repo, "bisecting")
+	testutil.Attach(t, bisecting).RunGit("bisect", "start", "HEAD", "HEAD~3")
 
 	onBranch := addDetachedWorktree(t, repo, "on-branch")
 	offRef := addDetachedWorktree(t, repo, "off-ref")
@@ -81,7 +88,7 @@ func TestWorktreeCleanup_Detached(t *testing.T) {
 
 	t.Run("without --detached every detached worktree is kept", func(t *testing.T) {
 		rep := collect(worktreeCleanupOpts{})
-		for _, p := range []string{onBranch, offRef, onRemote, dirty, gone} {
+		for _, p := range []string{onBranch, offRef, onRemote, dirty, gone, bisecting} {
 			row, cand := cleanupRowAt(t, rep, p)
 			if cand || cleanupPrimaryReason(row) != reasonDetached {
 				t.Fatalf("%s: candidate=%v reasons=%v, want kept as detached", p, cand, row.Reasons)
@@ -104,6 +111,7 @@ func TestWorktreeCleanup_Detached(t *testing.T) {
 		{"HEAD on no ref", offRef, false, reasonDetachedUnreachable},
 		{"uncommitted changes", dirty, false, reasonDirty},
 		{"directory gone, HEAD on no ref", gone, false, reasonDetachedUnreachable},
+		{"bisect in progress", bisecting, false, reasonInProgress},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,8 +147,10 @@ func TestWorktreeCleanup_Detached(t *testing.T) {
 				t.Fatalf("%s still exists (err %v)", p, err)
 			}
 		}
-		if _, err := os.Stat(offRef); err != nil {
-			t.Fatalf("the unreachable worktree must stay: %v", err)
+		for _, p := range []string{offRef, bisecting} {
+			if _, err := os.Stat(p); err != nil {
+				t.Fatalf("%s must stay: %v", p, err)
+			}
 		}
 	})
 }
@@ -174,6 +184,13 @@ func TestWorktreeCleanup_DetachedStale(t *testing.T) {
 	}
 	if row, cand := cleanupRowAt(t, rep, fresh); cand || cleanupPrimaryReason(row) != reasonFresh {
 		t.Fatalf("fresh: candidate=%v reasons=%v, want kept as fresh", cand, row.Reasons)
+	}
+}
+
+func TestCleanupSkipNote_InProgress(t *testing.T) {
+	row := worktreeCleanupEntry{Path: "/wt/bisect", Reasons: []string{"bisect", "in-progress"}, verdict: reasonInProgress}
+	if got := cleanupSkipNote(row); !strings.Contains(got, "git bisect in progress") {
+		t.Fatalf("note = %q, want it to name the bisect", got)
 	}
 }
 

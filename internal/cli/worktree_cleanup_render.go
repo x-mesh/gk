@@ -13,6 +13,7 @@ var cleanupSkipNotes = map[cleanupReason]string{
 	reasonBare:                "bare repository",
 	reasonDetached:            "detached HEAD, no branch to judge; --detached removes it when a ref holds its commit",
 	reasonDetachedUnreachable: "detached HEAD on no branch, tag, or remote-tracking ref",
+	reasonInProgress:          "in progress; finish or abort it first",
 	reasonNoBranch:            "no branch checked out",
 	reasonProtected:           "protected branch",
 	reasonLockedLive:          "locked by a running process",
@@ -38,7 +39,7 @@ var (
 // red is a failure, and faint marks rows that are kept by design.
 func cleanupReasonColor(reason cleanupReason) *color.Color {
 	switch reason {
-	case reasonDirty, reasonLockedStale, reasonDetachedUnreachable:
+	case reasonDirty, reasonLockedStale, reasonDetachedUnreachable, reasonInProgress:
 		return color.New(color.FgYellow)
 	case reasonUnmerged, reasonFresh:
 		return color.New(color.FgCyan)
@@ -163,6 +164,9 @@ func cleanupSkipNote(s worktreeCleanupEntry) string {
 	}
 	if s.Error != "" {
 		return string(reason) + ": " + s.Error
+	}
+	if reason == reasonInProgress && len(s.Reasons) >= 2 {
+		return string(reason) + " (git " + s.Reasons[len(s.Reasons)-2] + " " + cleanupSkipNotes[reason] + ")"
 	}
 	if note, ok := cleanupSkipNotes[reason]; ok {
 		switch {

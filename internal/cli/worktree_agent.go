@@ -22,6 +22,7 @@ import (
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
 	ghapi "github.com/x-mesh/gk/internal/github"
+	"github.com/x-mesh/gk/internal/gitstate"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -90,6 +91,7 @@ const (
 	reasonDetached            cleanupReason = "detached"
 	reasonDetachedReachable   cleanupReason = "detached-reachable"
 	reasonDetachedUnreachable cleanupReason = "detached-unreachable"
+	reasonInProgress          cleanupReason = "in-progress"
 	reasonNoBranch            cleanupReason = "no-branch"
 	reasonProtected           cleanupReason = "protected"
 	reasonLockedLive          cleanupReason = "locked-live"
@@ -518,8 +520,9 @@ gk-parent or base. The report names the reason for every kept worktree.
 
 Pass --detached to also remove a detached worktree when a branch, tag, or
 remote-tracking ref holds its HEAD commit, so no commit is lost. A detached
-HEAD that no ref holds is kept as detached-unreachable. The dirty and lock
-checks still apply, --merged does not, and with --stale the age is the last
+HEAD that no ref holds is kept as detached-unreachable, and one with a git
+operation in progress, such as a paused gk bisect, as in-progress. The dirty
+and lock checks still apply, --merged does not, and with --stale the age is the last
 time HEAD moved in that worktree.
 
 A branch that never moved since it was created is kept as unstarted, even
@@ -872,6 +875,20 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 	// detached worktree also drops the only ref to a commit that no branch,
 	// tag, or remote ref holds.
 	if e.Detached {
+		// A paused gk bisect keeps its detached worktree clean, unlocked,
+		// and on a ref between two gk invocations, as does a rebase stopped
+		// at an edit; removing it would end that operation.
+		if !e.Prunable {
+			st, err := gitstate.Detect(ctx, e.Path)
+			if err != nil {
+				row.Error = err.Error()
+				return skip(reasonStatusUnreadable)
+			}
+			if st.Kind != gitstate.StateNone {
+				row.note(cleanupReason(st.Kind.String()))
+				return skip(reasonInProgress)
+			}
+		}
 		if onRef, err := commitOnAnyRef(ctx, runner, e.Head); err != nil || !onRef {
 			if err != nil {
 				row.Error = err.Error()

@@ -173,6 +173,11 @@ func TestWorktreeCleanup_DetachedStale(t *testing.T) {
 	os.Unsetenv("GIT_COMMITTER_DATE")
 	os.Unsetenv("GIT_AUTHOR_DATE")
 	fresh := addDetachedWorktree(t, repo, "fresh-at-old-commit")
+	noReflog := addDetachedWorktree(t, repo, "no-reflog")
+	reflog := testutil.Attach(t, noReflog).RunGit("rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+	if err := os.Remove(reflog); err != nil {
+		t.Fatal(err)
+	}
 
 	opts := worktreeCleanupOpts{detached: true, merged: true, stale: 7 * 24 * time.Hour}
 	rep, err := collectWorktreeCleanup(context.Background(), runner, &config.Config{BaseBranch: "main"}, opts, "", repo.Dir)
@@ -184,6 +189,9 @@ func TestWorktreeCleanup_DetachedStale(t *testing.T) {
 	}
 	if row, cand := cleanupRowAt(t, rep, fresh); cand || cleanupPrimaryReason(row) != reasonFresh {
 		t.Fatalf("fresh: candidate=%v reasons=%v, want kept as fresh", cand, row.Reasons)
+	}
+	if row, cand := cleanupRowAt(t, rep, noReflog); cand || cleanupPrimaryReason(row) != reasonAgeUnknown {
+		t.Fatalf("no reflog: candidate=%v reasons=%v, want kept as age-unknown", cand, row.Reasons)
 	}
 }
 
@@ -203,5 +211,21 @@ func TestCleanupRowLabel_Detached(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "--detached") {
 		t.Fatalf("kept line does not point to --detached:\n%s", out.String())
+	}
+}
+
+// TestClassifyCleanupEntry_DetachedRefCheckError keeps a detached worktree
+// whose ref check fails as status-unreadable, not as a commit on no ref.
+func TestClassifyCleanupEntry_DetachedRefCheckError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	repo := testutil.NewRepo(t)
+	runner := &git.ExecRunner{Dir: repo.Dir}
+	path := addDetachedWorktree(t, repo, "bad-head")
+	e := WorktreeEntry{Path: path, Detached: true, Head: strings.Repeat("0", 40)}
+	row, cand := classifyCleanupEntry(context.Background(), runner, e, worktreeCleanupOpts{detached: true}, nil, nil, "", repo.Dir)
+	if cand || row.verdict != reasonStatusUnreadable || row.Error == "" {
+		t.Fatalf("candidate=%v verdict=%s error=%q, want kept as status-unreadable with the error", cand, row.verdict, row.Error)
 	}
 }

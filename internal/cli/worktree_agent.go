@@ -889,10 +889,12 @@ func classifyCleanupEntry(ctx context.Context, runner *git.ExecRunner, e Worktre
 				return skip(reasonInProgress)
 			}
 		}
-		if onRef, err := commitOnAnyRef(ctx, runner, e.Head); err != nil || !onRef {
-			if err != nil {
-				row.Error = err.Error()
-			}
+		onRef, err := commitOnAnyRef(ctx, runner, e.Head)
+		if err != nil {
+			row.Error = err.Error()
+			return skip(reasonStatusUnreadable)
+		}
+		if !onRef {
 			return skip(reasonDetachedUnreachable)
 		}
 		row.note(reasonDetachedReachable)

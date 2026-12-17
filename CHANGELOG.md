@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gk worktree cleanup --detached` removes a detached worktree when a local branch, a tag, or a remote-tracking ref contains its HEAD commit, so no commit is lost. Before, cleanup kept every detached worktree, and only `-i` could remove them, one repository at a time. A detached worktree whose HEAD no ref contains is kept with the reason `detached-unreachable`. The dirty and lock checks still apply, and with `--stale` the age is the last time HEAD moved in the worktree, not the age of the commit. The flag works with `-g`. The report now names a detached row `detached <commit>` instead of an empty `()`, and `--json` adds `head`. ([docs/commands.md](docs/commands.md#gk-worktree-cleanup))
+
 ### Fixed
 
 - `gk worktree cleanup -g` and `-i` no longer keep a worktree as unmerged when its branch was merged by a pull request into a branch other than the one gk compared it with. After the usual checks against the recorded parent or the default branch fail, gk reads the merged pull requests of the branch from GitHub and runs the same ancestor check and `git merge-tree` check against the base of each one. A row that passes shows `pr-base` in its reasons, and `--delete-branches` checks it against that base again before it deletes the branch. If the token is missing, the lookup fails, or the repository is not on github.com, the row stays unmerged with `pr-unchecked` and the line "merged pull requests not checked". If a merged pull request exists but the local refs do not hold the work, the row stays unmerged with `pr-unverified` and the line "a merged pull request exists but local refs do not hold it — fetch and run again". This also covers a base that is only a remote ref: gk uses `<remote>/<base>` first and the local branch next, and it does not fetch. `gk worktree list` does not read pull requests. ([docs/commands.md](docs/commands.md))

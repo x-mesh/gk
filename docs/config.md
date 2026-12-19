@@ -402,6 +402,21 @@ worktree:
   project: ""        # defaults to the repo toplevel basename
 ```
 
+### `worktree.cleanup.delete_branches`
+
+| | |
+|-|-|
+| Type | bool |
+| Default | `false` |
+
+If `true`, `gk worktree cleanup` deletes the local branch of each worktree that it removes, as `--delete-branches` does. Pass `--keep-branches` to keep the branches for one run. Cleanup deletes a branch only after it checks again that the work is in the gk-parent, the base, or the base of a merged pull request. With `--global`, the setting of each repository applies.
+
+```yaml
+worktree:
+  cleanup:
+    delete_branches: true
+```
+
 ### `worktree.init`
 
 | | |

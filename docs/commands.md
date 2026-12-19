@@ -1988,6 +1988,8 @@ gk branch clean --squash-merged --base develop
 - The currently checked-out branch is never deletable.
 - Protected branches (`main`, `master`, `develop` by default) are blocked by default. With `--force` they surface in the picker marked `[protected]` and left unchecked — you must tick them manually, so a batch `--yes` run never deletes `main` by accident. Configure the list via `branch.protected`.
 - Branches checked out in a worktree show a `[worktree]` marker and are skipped unless `--worktrees` is passed (which removes the holding worktree first, skipping dirty ones with a warning).
+- A branch that is not merged into the base is checked against the same targets as `gk worktree cleanup`: its `gk-parent`, and the base of each of its merged pull requests on GitHub, read as `<remote>/<base>`, else as the local branch. The ancestor and merge-tree checks prove the merge. `--dry-run` names the target: `would delete: feat/x (merged into origin/develop)`. Without a GitHub remote, only the `gk-parent` target applies. If a request fails, one warning counts the branches that were not fully checked.
+- Before gk deletes a merged branch, it checks again that the branch is in its target (or the base) and then uses `git branch -D`. `git branch -d` compares a branch with its upstream, so it refuses a stacked branch whose upstream is its parent branch, although the work is in the base. Other branches keep `-d` unless you pass `--force`.
 - `--gone` uses the `%(upstream:track)` field of `git for-each-ref` to identify branches marked `[gone]` — typically the ones whose PR was merged and the remote branch deleted.
 - Without `--base`, the base is `base_branch`, or the remote's default branch when `base_branch` is empty. A branch merged into `develop` but not yet released to `main` is then not listed. Use `--base develop` to clean it up.
 - A squash merge can conflict with the base when a later commit changes the same lines, for example a release commit that edits `CHANGELOG.md`. In that case gk compares the patch-id of the whole branch change since the merge base with the patch-ids of the base commits that touch the same paths. gk reads the newest 1000 of those commits. The check writes no objects. A squash whose context lines differ from the branch, or an empty change, does not match, and the branch stays listed as unmerged.
@@ -3116,7 +3118,8 @@ and then removes the candidates.
 |------|---------|-------------|
 | `--merged` | true | Only remove branches merged into parent/base — including **squash-merged** ones, verified by a merge-tree content check (reason `squash-merged`), since a squash merge never becomes an ancestor. Does not apply to `[prunable]` registrations |
 | `--stale <age>` | — | Require branch tip older than an age (`7d`, `12h`, `30m`). Does not apply to `[prunable]` registrations |
-| `--delete-branches` | false | Delete the local branch after removing its worktree. Never deletes the branch of a `[prunable]` registration |
+| `--delete-branches` | `worktree.cleanup.delete_branches` (false) | Delete the local branch after removing its worktree. Never deletes the branch of a `[prunable]` registration |
+| `--keep-branches` | false | Keep the local branch of each removed worktree, also when `worktree.cleanup.delete_branches` is true. Cannot be used with `--delete-branches` |
 | `-y, --yes` | false | Actually remove candidates |
 | `-i, --interactive` | false | Choose the worktrees to remove in a checkbox list with their size. Needs a terminal |
 | `--force-stale-locks` | false | Unlock/remove stale locked worktrees |
@@ -3145,6 +3148,12 @@ stays unmerged with the reason `pr-unverified`. Usually the base ref is old:
 run `git fetch` and run cleanup again. The same reason shows when the branch
 got new commits after the merge.
 `gk worktree list` does not read pull requests.
+
+To delete the branches of removed worktrees by default, set
+`worktree.cleanup.delete_branches: true`. Then `--keep-branches` keeps them
+for one run. With `--global`, the setting of each repository applies.
+Before cleanup deletes a branch, it checks again that the work is in the
+`target` of the row, and then it uses `git branch -D`.
 
 ### List columns
 

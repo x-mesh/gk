@@ -1,6 +1,9 @@
 package branchclean
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // BranchStatus는 브랜치의 현재 상태를 나타낸다.
 type BranchStatus string
@@ -39,6 +42,10 @@ type BranchEntry struct {
 	// with -D), so the cleaner deselects these by default, marks them in
 	// the picker, and points the user at `gk wt remove`.
 	Worktree string
+	// Target is the ref the branch was proven merged into when that ref is
+	// not the base: its gk-parent or the base of a merged pull request
+	// (e.g. origin/develop). Empty for a branch merged into the base.
+	Target string
 }
 
 // CleanCandidate는 삭제 후보 브랜치와 AI 분석 결과를 결합한 구조체이다.
@@ -79,6 +86,13 @@ type CleanOptions struct {
 	Protected  []string
 	StaleDays  int // config에서 가져온 기본값
 	Lang       string
+	// MergeTargets returns the refs besides the base that branch counts as
+	// merged into: its gk-parent and the bases of its merged pull requests.
+	// A branch that is not merged into the base is checked against each of
+	// them with the ancestor and content tests. An error means the targets
+	// could not all be read; the cleaner warns once and uses the refs it got.
+	// nil keeps the base as the only target.
+	MergeTargets func(ctx context.Context, branch string) ([]string, error)
 }
 
 // CleanResult는 정리 실행 결과이다.
@@ -89,4 +103,7 @@ type CleanResult struct {
 	Pruned  bool
 	AIUsed  bool
 	AIModel string
+	// Base is the branch merged branches were judged against, after
+	// auto-detection when CleanOptions.BaseBranch was empty.
+	Base string
 }

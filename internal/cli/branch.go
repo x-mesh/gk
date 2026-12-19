@@ -542,6 +542,9 @@ func runBranchClean(cmd *cobra.Command, args []string) error {
 		Protected:  cfg.Branch.Protected,
 		StaleDays:  cfg.Branch.StaleDays,
 		Lang:       cfg.AI.Lang,
+		// Judge like gk worktree cleanup: a branch merged into its gk-parent
+		// or the base of its merged pull request is merged too.
+		MergeTargets: branchCleanMergeTargets(ctx, runner, cfg, branchCleanPRSource()),
 	}
 
 	// AI provider 구성
@@ -602,6 +605,10 @@ func runBranchClean(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(w, "skip: %s (%s — check in the picker to delete; not auto-deleted)\n", name, c.Status)
 				continue
 			}
+			if c.Target != "" {
+				fmt.Fprintf(w, "would delete: %s (merged into %s)\n", c.Name, c.Target)
+				continue
+			}
 			fmt.Fprintf(w, "would delete: %s\n", c.Name)
 		}
 		return nil
@@ -645,18 +652,18 @@ func runBranchClean(cmd *cobra.Command, args []string) error {
 		// 제거하기 위해). worktree 점유 브랜치는 --worktrees 없이는 후보로
 		// 떠도 미선택이라 여기 도달하지 않는다.
 		wtByName := map[string]string{}
+		candByName := map[string]branchclean.CleanCandidate{}
 		for _, c := range dryResult.DryRun {
 			if c.Worktree != "" {
 				wtByName[c.Name] = c.Worktree
+			}
+			if !c.IsRemote {
+				candByName[c.Name] = c
 			}
 		}
 
 		// 선택된 브랜치 삭제 — local은 git branch -d/-D, remote-only는
 		// git push <remote> --delete <name>.
-		deleteFlag := "-d"
-		if force {
-			deleteFlag = "-D"
-		}
 		notMergedCount := 0
 		for _, key := range selected {
 			name, isRemote, remoteName := ParseCandidateKey(key)
@@ -683,7 +690,8 @@ func runBranchClean(cmd *cobra.Command, args []string) error {
 				}
 				fmt.Fprintln(w, successLinef("removed worktree", "%s", wp))
 			}
-			if _, stderr, derr := runner.Run(ctx, "branch", deleteFlag, name); derr != nil {
+			flag := branchclean.DeleteFlag(ctx, runner, candByName[name], dryResult.Base, force)
+			if _, stderr, derr := runner.Run(ctx, "branch", flag, name); derr != nil {
 				raw := strings.TrimSpace(string(stderr))
 				msg, notMerged := branchclean.ClassifyDeleteError(raw)
 				fmt.Fprintf(cmd.ErrOrStderr(), "failed to delete %s: %s\n", name, msg)

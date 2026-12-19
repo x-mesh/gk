@@ -895,9 +895,18 @@ type HostAlias struct {
 // absolute path passed to `gk worktree add` always wins and is used
 // verbatim; the managed layout only applies to bare/relative names.
 type WorktreeConfig struct {
-	Base    string        `mapstructure:"base"    yaml:"base"`
-	Project string        `mapstructure:"project" yaml:"project"`
-	Init    *WorktreeInit `mapstructure:"init"    yaml:"init,omitempty"`
+	Base    string                `mapstructure:"base"    yaml:"base"`
+	Project string                `mapstructure:"project" yaml:"project"`
+	Init    *WorktreeInit         `mapstructure:"init"    yaml:"init,omitempty"`
+	Cleanup WorktreeCleanupConfig `mapstructure:"cleanup" yaml:"cleanup"`
+}
+
+// WorktreeCleanupConfig holds the defaults of gk worktree cleanup.
+type WorktreeCleanupConfig struct {
+	// DeleteBranches makes cleanup delete the branch of each worktree it
+	// removes, as --delete-branches does. --keep-branches overrides it for
+	// one run. Off by default: deleting a branch is opt-in.
+	DeleteBranches bool `mapstructure:"delete_branches" yaml:"delete_branches"`
 }
 
 // WorktreeInit declares how a freshly created worktree is bootstrapped so

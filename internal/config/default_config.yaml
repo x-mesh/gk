@@ -258,6 +258,14 @@ worktree:
   # clones share the same basename (e.g. work vs personal).
   # project: work-gk
 
+  # `gk worktree cleanup` defaults. delete_branches: true deletes the branch
+  # of each worktree that cleanup removes, as --delete-branches does; pass
+  # --keep-branches to keep them for one run. A branch is deleted only when
+  # cleanup proved its work is in the gk-parent, the base, or the base of
+  # its merged pull request.
+  cleanup:
+    delete_branches: false
+
 # snapshot controls the refs/wip/* safety-net snapshots (`gk snapshot`).
 snapshot:
   # Retention window in days for snapshot reflog entries. 0 (default) never

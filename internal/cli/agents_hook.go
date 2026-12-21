@@ -118,7 +118,7 @@ is written first, and --dry-run previews without writing.`,
 	run.Flags().Bool("warn", false, "warn instead of block (surface a note but let the command run)")
 	run.Flags().String("mode", "", "block | collapse | warn — enforcement level (overrides --warn)")
 	run.Flags().Bool("prompt", false, "UserPromptSubmit mode: prefetch git orientation for a detected git-action prompt")
-	run.Flags().Bool("stop", false, "Stop mode: write a `gk commit --wip` checkpoint when the session ends with uncommitted work")
+	run.Flags().Bool("stop", false, "Stop mode: write a gk commit --wip checkpoint when the session ends with uncommitted work")
 	hook.AddCommand(run)
 
 	install := &cobra.Command{
@@ -129,7 +129,7 @@ is written first, and --dry-run previews without writing.`,
 	install.Flags().Bool("global", false, "install into ~/.claude/settings.json instead of the repo's .claude/settings.json")
 	install.Flags().String("mode", hookModeCollapse, "block | collapse | warn — deny all covered raw git, deny only a repeated probe, or just surface a note")
 	install.Flags().Bool("no-prompt", false, "skip the UserPromptSubmit prefetch hook (PreToolUse only)")
-	install.Flags().Bool("stop-commit", false, "also register a Stop hook that runs `gk commit --wip` when a session ends with uncommitted work (opt-in: it writes to history)")
+	install.Flags().Bool("stop-commit", false, "also register a Stop hook that runs gk commit --wip when a session ends with uncommitted work (opt-in: it writes to history)")
 	install.Flags().Bool("stop-only", false, "register ONLY the Stop checkpoint hook, leaving any existing PreToolUse/UserPromptSubmit entries untouched (implies --stop-commit; use when those already live in another scope)")
 	install.Flags().Bool("dry-run", false, "preview the change without writing")
 	hook.AddCommand(install)

@@ -49,7 +49,7 @@ non-interactive shells, where the wizard applies only the flags given:
 	cmd.Flags().String("lang", "", "output language (ko, en)")
 	cmd.Flags().Bool("easy", false, "plain-language output for non-developers")
 	cmd.Flags().StringSlice("log-vis", nil, "default `gk log` layers (comma-list: cc,safety,tags-rule,impact,pulse,calendar,hotspots,trailers,lanes)")
-	cmd.Flags().Bool("log-graph", false, "draw the topology graph in `gk log` by default")
+	cmd.Flags().Bool("log-graph", false, "draw the topology graph in gk log by default")
 	cmd.Flags().StringSlice("status-vis", nil, "default `gk status` layers (comma-list: gauge,bar,progress,base,tree,types,staleness,local,since-push,conflict,churn,risk,stash,heatmap)")
 	cmd.Flags().String("xy-style", "", "per-entry state column in `gk status`: labels, glyphs, or raw")
 	cmd.Flags().Bool("yes", false, "skip the final confirmation")

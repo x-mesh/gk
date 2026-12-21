@@ -52,7 +52,7 @@ func init() {
 	// would flash and vanish inside land's own step output.
 	cmd.Flags().Bool("scan-context", false, "show secret-scan context only, without the git-progress stream (used by gk land)")
 	_ = cmd.Flags().MarkHidden("scan-context")
-	cmd.Flags().Bool("create-remote", false, "if the push fails because the GitHub repo does not exist, create it with `gh` and retry (private by default). Works non-interactively; without it, an interactive terminal is prompted")
+	cmd.Flags().Bool("create-remote", false, "if the push fails because the GitHub repo does not exist, create it with the gh CLI and retry (private by default). Works non-interactively; without it, an interactive terminal is prompted")
 	cmd.Flags().Bool("public", false, "with --create-remote (or the create prompt), make the new repo public instead of private")
 	rootCmd.AddCommand(cmd)
 }

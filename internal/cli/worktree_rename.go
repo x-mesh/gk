@@ -62,7 +62,7 @@ Examples:
 	cmd.Flags().Bool("with-branch", false, "also rename the checked-out branch to <new-name> (git branch -m)")
 	cmd.Flags().BoolP("force", "f", false, "unlock and move a worktree whose lock holder is no longer running")
 	cmd.Flags().Bool("force-locked", false, "move even when the lock holder is still running (dangerous: may be in active use)")
-	cmd.Flags().Bool("print-path", false, "print the new absolute path on stdout (human output moves to stderr) for `cd $(…)` wrappers")
+	cmd.Flags().Bool("print-path", false, "print the new absolute path on stdout (human output moves to stderr) for cd $(…) wrappers")
 	return cmd
 }
 

@@ -205,6 +205,8 @@ func TestDeleteFlag(t *testing.T) {
 		{"target no longer holds it", cand("feat/open", StatusMerged, "develop"), false, "-d"},
 		{"merged, no target, base lacks it", cand("feat/landed", StatusMerged, ""), false, "-d"},
 		{"squash-merged", cand("feat/squashed", StatusSquashMerged, "develop"), false, "-D"},
+		{"squash-merged, target lacks it", cand("feat/squashed", StatusSquashMerged, "main"), false, "-d"},
+		{"squash-merged, no target, base lacks it", cand("feat/squashed", StatusSquashMerged, ""), false, "-d"},
 		{"stale", cand("feat/open", StatusStale, ""), false, "-d"},
 		{"force", cand("feat/open", StatusStale, ""), true, "-D"},
 	}
@@ -212,5 +214,15 @@ func TestDeleteFlag(t *testing.T) {
 		if got := DeleteFlag(ctx, runner, tc.c, "main", tc.force); got != tc.want {
 			t.Errorf("%s: DeleteFlag = %s, want %s", tc.name, got, tc.want)
 		}
+	}
+
+	// A branch that gains a commit after it was collected as squash-merged
+	// holds work its target lacks, so it is not force-deleted.
+	repo.Checkout("feat/squashed")
+	repo.WriteFile("late.txt", "late\n")
+	repo.Commit("late work")
+	repo.Checkout("main")
+	if got := DeleteFlag(ctx, runner, cand("feat/squashed", StatusSquashMerged, "develop"), "main", false); got != "-d" {
+		t.Errorf("squash-merged, then moved on: DeleteFlag = %s, want -d", got)
 	}
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `gk branch clean` checks a squash-merged branch again right before it deletes it. Before, it force-deleted the branch with the result of the earlier check. A commit added to the branch after that check, for example while the selection list was open, was lost. Now gk force-deletes the branch only when its merge target, or the base when it has none, still contains all of its work. Otherwise gk uses `git branch -d`, which keeps a branch with unmerged work, as for a merged branch.
+
 ## [0.171.1] - 2026-12-21
 
 ### Fixed

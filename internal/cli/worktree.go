@@ -53,7 +53,7 @@ function from gk shell-init to your startup file:
 The TUI falls back to printing this help on non-interactive stdin/stdout.`,
 		RunE: runWorktreeTUI,
 	}
-	wt.Flags().Bool("print-path", false, "on enter, print the chosen path instead of entering a subshell (for `cd $(gk wt --print-path)` wrappers)")
+	wt.Flags().Bool("print-path", false, "on enter, print the chosen path instead of entering a subshell (for cd $(gk wt --print-path) wrappers)")
 	wt.Flags().BoolP("global", "g", false, "list every gk-managed worktree across all projects (toggle inside the TUI with 'g')")
 
 	list := &cobra.Command{

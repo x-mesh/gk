@@ -67,7 +67,7 @@ The global --json flag with --dry-run emits the whole plan as JSON for tooling.`
 	cmd.Flags().BoolP("yes", "y", false, "skip the final confirmation prompt (config: ship.auto_confirm)")
 	cmd.Flags().Bool("wait", true, "run the post-tag watch/verify pipeline; --wait=false returns right after the push (config: ship.wait)")
 	cmd.Flags().Bool("dry-run", false, "print the ship plan without tagging or pushing")
-	cmd.Flags().Bool("no-fetch", false, "skip the up-front `git fetch --tags` (use a stale local view)")
+	cmd.Flags().Bool("no-fetch", false, "skip the up-front git fetch --tags (use a stale local view)")
 	// -v shows ±1 source line of masked context around each secret-scan hit
 	// (also via `gk config set push.scan_context true`). Local flag, like push.
 	cmd.Flags().BoolP("verbose", "v", false, "show ±1 source line of context around each secret-scan hit")

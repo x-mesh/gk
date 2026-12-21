@@ -9,20 +9,22 @@ import (
 )
 
 var cleanupSkipNotes = map[cleanupReason]string{
-	reasonCurrent:        "the worktree you are in",
-	reasonBare:           "bare repository",
-	reasonDetached:       "detached HEAD, no branch to judge",
-	reasonNoBranch:       "no branch checked out",
-	reasonProtected:      "protected branch",
-	reasonLockedLive:     "locked by a running process",
-	reasonLockedStale:    "locked; --force-stale-locks to override",
-	reasonFresh:          "newer than --stale",
-	reasonAgeUnknown:     "branch age unknown, cannot apply --stale",
-	reasonNoMergeTarget:  "no parent/base to check the merge against",
-	reasonTargetIsSelf:   "its merge target is itself",
-	reasonUnmerged:       "not merged into its parent/base",
-	reasonUnstarted:      "branch never moved since it was created; may be a workspace in use",
-	reasonRepoUnreadable: "repository could not be read",
+	reasonCurrent:             "the worktree you are in",
+	reasonBare:                "bare repository",
+	reasonDetached:            "detached HEAD, no branch to judge; --detached removes it when a ref holds its commit",
+	reasonDetachedUnreachable: "detached HEAD on no branch, tag, or remote-tracking ref",
+	reasonInProgress:          "in progress; finish or abort it first",
+	reasonNoBranch:            "no branch checked out",
+	reasonProtected:           "protected branch",
+	reasonLockedLive:          "locked by a running process",
+	reasonLockedStale:         "locked; --force-stale-locks to override",
+	reasonFresh:               "newer than --stale",
+	reasonAgeUnknown:          "branch age unknown, cannot apply --stale",
+	reasonNoMergeTarget:       "no parent/base to check the merge against",
+	reasonTargetIsSelf:        "its merge target is itself",
+	reasonUnmerged:            "not merged into its parent/base",
+	reasonUnstarted:           "branch never moved since it was created; may be a workspace in use",
+	reasonRepoUnreadable:      "repository could not be read",
 }
 
 var (
@@ -37,7 +39,7 @@ var (
 // red is a failure, and faint marks rows that are kept by design.
 func cleanupReasonColor(reason cleanupReason) *color.Color {
 	switch reason {
-	case reasonDirty, reasonLockedStale:
+	case reasonDirty, reasonLockedStale, reasonDetachedUnreachable, reasonInProgress:
 		return color.New(color.FgYellow)
 	case reasonUnmerged, reasonFresh:
 		return color.New(color.FgCyan)
@@ -58,8 +60,12 @@ func renderWorktreeCleanup(w io.Writer, report worktreeCleanupJSON) {
 			cleanupRemoveColor.Sprintf("%d would be removed", len(report.Candidates)), len(report.Skipped))
 		for _, c := range report.Candidates {
 			if c.Action == cleanupActionPruneRecord {
+				kept := "branch kept"
+				if c.Branch == "" {
+					kept = "commit kept by a ref"
+				}
 				fmt.Fprintf(w, "  %s %s %s\n", cleanupRemoveColor.Sprint("would prune record"), c.Path,
-					cleanupFaint.Sprintf("(%s; directory is gone, branch kept)", c.Branch))
+					cleanupFaint.Sprintf("(%s; directory is gone, %s)", cleanupRowLabel(c), kept))
 				continue
 			}
 			fmt.Fprintf(w, "  %s %s %s", cleanupRemoveColor.Sprint("would remove"), c.Path,
@@ -109,7 +115,7 @@ func renderCleanupKept(w io.Writer, skipped []worktreeCleanupEntry) {
 	}
 	fmt.Fprintf(w, "%s (%s):\n", cleanupBold.Sprint("kept"), strings.Join(summary, ", "))
 	for _, s := range skipped {
-		fmt.Fprintf(w, "  %s %s: %s\n", s.Path, cleanupFaint.Sprintf("(%s)", s.Branch),
+		fmt.Fprintf(w, "  %s %s: %s\n", s.Path, cleanupFaint.Sprintf("(%s)", cleanupRowLabel(s)),
 			cleanupReasonColor(cleanupPrimaryReason(s)).Sprint(cleanupSkipNote(s)))
 	}
 	if dirtyKept {
@@ -131,8 +137,17 @@ func cleanupPrimaryReason(s worktreeCleanupEntry) cleanupReason {
 	return cleanupReason(s.Reasons[len(s.Reasons)-1])
 }
 
+// cleanupRowLabel names the row's branch, or its commit when HEAD is
+// detached.
+func cleanupRowLabel(c worktreeCleanupEntry) string {
+	if c.Branch == "" && c.Head != "" {
+		return "detached " + shortWorktreeHead(c.Head)
+	}
+	return c.Branch
+}
+
 func cleanupBranchNote(c worktreeCleanupEntry) string {
-	note := c.Branch
+	note := cleanupRowLabel(c)
 	if c.Target != "" {
 		note += " -> " + c.Target
 	}
@@ -149,6 +164,9 @@ func cleanupSkipNote(s worktreeCleanupEntry) string {
 	}
 	if s.Error != "" {
 		return string(reason) + ": " + s.Error
+	}
+	if reason == reasonInProgress && len(s.Reasons) >= 2 {
+		return string(reason) + " (git " + s.Reasons[len(s.Reasons)-2] + " " + cleanupSkipNotes[reason] + ")"
 	}
 	if note, ok := cleanupSkipNotes[reason]; ok {
 		switch {

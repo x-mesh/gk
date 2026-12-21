@@ -153,7 +153,7 @@ Dirty working tree (autostash, default on):
 	cmd.Flags().Bool("no-rebase", false, "deprecated alias for --fetch-only")
 	cmd.Flags().Bool("autostash", false, "force-stash a dirty tree even when pull.autostash is off (default: on — auto-stash, integrate, pop)")
 	cmd.Flags().Bool("no-autostash", false, "do not auto-stash a dirty tree: prompt on a TTY, refuse on a non-TTY (restores the pre-autostash gate)")
-	cmd.Flags().Bool("ai", false, "on conflict, resolve with AI and continue the integration (drives `gk resolve --ai` + `gk continue`)")
+	cmd.Flags().Bool("ai", false, "on conflict, resolve with AI and continue the integration (drives gk resolve --ai + gk continue)")
 	cmd.Flags().CountVarP(&pullVerbose, "verbose", "v", "show upstream, strategy, and integration details; repeat for diagnostics")
 	rootCmd.AddCommand(cmd)
 }

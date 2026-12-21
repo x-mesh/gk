@@ -622,8 +622,9 @@ func TestBranchClean_ForceFlag_UsesCapitalD(t *testing.T) {
 	}
 }
 
-// TestBranchClean_NoForce_UsesLowercaseD verifies that without --force,
-// git branch -d is called.
+// TestBranchClean_NoForce_UsesLowercaseD verifies that without --force, a
+// branch that the delete step cannot prove merged is deleted with git
+// branch -d.
 func TestBranchClean_NoForce_UsesLowercaseD(t *testing.T) {
 	fake := &git.FakeRunner{
 		Responses: map[string]git.FakeResponse{
@@ -635,6 +636,11 @@ func TestBranchClean_NoForce_UsesLowercaseD(t *testing.T) {
 				Stdout: "main\x00origin/main\x001700000000\x00\nfeat-done\x00\x001700000000\x00\n",
 			},
 			"branch -d feat-done": {Stdout: "Deleted branch feat-done\n"},
+			// A merged branch that the delete step proves merged again takes
+			// -D; this one is no longer in main, so it keeps the safe -d.
+			"rev-parse main^{tree}":                   {Stdout: "basetree\n"},
+			"merge-base --is-ancestor feat-done main": {ExitCode: 1},
+			"merge-tree --write-tree main feat-done":  {Stdout: "othertree\n"},
 		},
 	}
 

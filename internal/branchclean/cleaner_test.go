@@ -658,6 +658,13 @@ func TestCleanerRun_DeleteFailureContinues(t *testing.T) {
 			"for-each-ref --merged=main --format=%(refname:short)%00%(committerdate:unix) refs/heads": {Stdout: "feat/a\x001700000000\nfeat/b\x001700000000\n"},
 			"branch -d feat/a": {Stderr: "error: not fully merged", ExitCode: 1},
 			"branch -d feat/b": {Stdout: "Deleted branch feat/b\n"},
+			// The delete step checks the merge into main again. main no longer
+			// holds either branch, so both keep git branch -d.
+			"rev-parse main^{tree}":                {Stdout: "basetree\n"},
+			"merge-base --is-ancestor feat/a main": {ExitCode: 1},
+			"merge-tree --write-tree main feat/a":  {Stdout: "othertree\n"},
+			"merge-base --is-ancestor feat/b main": {ExitCode: 1},
+			"merge-tree --write-tree main feat/b":  {Stdout: "othertree\n"},
 			"for-each-ref --format=%(refname:short)%00%(upstream:short)%00%(committerdate:unix)%00%(upstream:track) refs/heads": {
 				Stdout: fmt.Sprintf("feat/a\x00\x00%d\x00\nfeat/b\x00\x00%d\x00\ndevelop\x00\x00%d\x00\nmain\x00origin/main\x00%d\x00\n",
 					now.Unix(), now.Unix(), now.Unix(), now.Unix()),
@@ -703,6 +710,13 @@ func TestCleanerRun_NotMergedFailureCleanOutput(t *testing.T) {
 				Stderr:   "error: the branch 'feat/b' is not fully merged",
 				ExitCode: 1,
 			},
+			// main no longer holds either branch when the delete step checks
+			// again, so both keep git branch -d.
+			"rev-parse main^{tree}":                {Stdout: "basetree\n"},
+			"merge-base --is-ancestor feat/a main": {ExitCode: 1},
+			"merge-tree --write-tree main feat/a":  {Stdout: "othertree\n"},
+			"merge-base --is-ancestor feat/b main": {ExitCode: 1},
+			"merge-tree --write-tree main feat/b":  {Stdout: "othertree\n"},
 			"for-each-ref --format=%(refname:short)%00%(upstream:short)%00%(committerdate:unix)%00%(upstream:track) refs/heads": {
 				Stdout: fmt.Sprintf("feat/a\x00\x00%d\x00\nfeat/b\x00\x00%d\x00\ndevelop\x00\x00%d\x00\nmain\x00origin/main\x00%d\x00\n",
 					now.Unix(), now.Unix(), now.Unix(), now.Unix()),

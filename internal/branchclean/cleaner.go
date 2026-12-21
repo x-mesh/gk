@@ -71,6 +71,7 @@ func (c *Cleaner) Run(ctx context.Context, opts CleanOptions) (*CleanResult, err
 		}
 		base = b
 	}
+	result.Base = base
 
 	// protectedNames: base + 설정 protected 목록. --force일 때 후보로
 	// 등장하는 이들을 [protected] 마커 + 기본 미선택으로 표시하는 데 쓴다.
@@ -137,6 +138,13 @@ func (c *Cleaner) Run(ctx context.Context, opts CleanOptions) (*CleanResult, err
 		entries = DeduplicateEntries(entries)
 	}
 
+	// A branch merged into its gk-parent or the base of a merged pull
+	// request, rather than into base, is merged too. --gone alone does not
+	// collect merged branches, so it skips this as well.
+	if opts.MergeTargets != nil && (opts.All || !opts.Gone) {
+		entries = c.addTargetMerged(ctx, entries, opts, base, protected)
+	}
+
 	// protected 필터링
 	entries = FilterProtected(entries, protected)
 
@@ -178,10 +186,6 @@ func (c *Cleaner) Run(ctx context.Context, opts CleanOptions) (*CleanResult, err
 	for _, c := range candidates {
 		cmap[c.Name] = c
 	}
-	deleteFlag := "-d"
-	if opts.Force {
-		deleteFlag = "-D"
-	}
 	notMergedCount := 0
 	for _, name := range toDelete {
 		cand := cmap[name]
@@ -209,17 +213,10 @@ func (c *Cleaner) Run(ctx context.Context, opts CleanOptions) (*CleanResult, err
 			}
 			_, stderr, err = c.Runner.Run(ctx, "push", rn, "--delete", name)
 		} else {
-			flag := deleteFlag
-			if cand.Status == StatusSquashMerged {
-				// Content-verified as already in base (cherry all-applied or
-				// the merge-tree net-zero check) but NOT an ancestor — so
-				// `git branch -d` would refuse with "not fully merged". -D
-				// rides on that verification, and it must not require --force:
-				// --force also surfaces protected branches as candidates,
-				// which is the wrong price for deleting a squash-merged one.
-				flag = "-D"
-			}
-			_, stderr, err = c.Runner.Run(ctx, "branch", flag, name)
+			// -D for a squash-merged branch must not require --force: --force
+			// also surfaces protected branches as candidates, which is the
+			// wrong price for deleting a branch whose work is proven landed.
+			_, stderr, err = c.Runner.Run(ctx, "branch", DeleteFlag(ctx, c.Runner, cand, base, opts.Force), name)
 		}
 		if err != nil {
 			raw := strings.TrimSpace(string(stderr))

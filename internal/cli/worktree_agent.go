@@ -120,10 +120,15 @@ const (
 // worktreeCleanupOpts carries cleanup's classification flags so callers
 // without those flags (gk worktree list) classify with the same rules.
 type worktreeCleanupOpts struct {
-	merged          bool
-	deleteBranches  bool
-	forceStaleLocks bool
-	discardDirty    bool
+	merged         bool
+	deleteBranches bool
+	// deleteBranchesFromConfig makes each repository's
+	// worktree.cleanup.delete_branches decide deleteBranches. gk worktree
+	// cleanup sets it when neither --delete-branches nor --keep-branches
+	// was given.
+	deleteBranchesFromConfig bool
+	forceStaleLocks          bool
+	discardDirty             bool
 	// detached lets a detached worktree become a candidate when a branch,
 	// tag, or remote-tracking ref holds its HEAD commit.
 	detached bool
@@ -555,6 +560,12 @@ file and no commit is lost. It never deletes the branch of such a worktree,
 even with --delete-branches. The current worktree, detached worktrees (without
 --detached), and protected branches stay excluded.
 
+--delete-branches also deletes the local branch of each removed worktree.
+Cleanup checks again that the work is in the branch's merge target before
+it deletes the branch. Set worktree.cleanup.delete_branches: true to make
+this the default. Then --keep-branches keeps the branches for one run. With
+-g, the setting of each repository applies.
+
 Outside a repository, cleanup works on every project under worktree.base, as
 with -g, and a note says so. This applies to the report and to -y. -i needs a
 repository.`,
@@ -564,7 +575,9 @@ repository.`,
 	c.Flags().Bool("merged", true, "only remove worktrees whose branch is merged into its parent/base (not applied to [prunable] registrations)")
 	c.Flags().String("stale", "", "only remove worktrees whose branch tip is older than this age, e.g. 7d, 12h (not applied to [prunable] registrations)")
 	c.Flags().Bool("detached", false, "also remove detached worktrees whose HEAD commit a branch, tag, or remote-tracking ref holds")
-	c.Flags().Bool("delete-branches", false, "delete the local branch after removing its worktree (never for [prunable] registrations)")
+	c.Flags().Bool("delete-branches", false, "delete the local branch after removing its worktree (never for [prunable] registrations); default from worktree.cleanup.delete_branches")
+	c.Flags().Bool("keep-branches", false, "keep the local branch of each removed worktree, even when worktree.cleanup.delete_branches is true")
+	c.MarkFlagsMutuallyExclusive("delete-branches", "keep-branches")
 	c.Flags().BoolP("yes", "y", false, "perform removals; without this, cleanup only reports candidates")
 	c.Flags().BoolP("interactive", "i", false, "choose the worktrees to remove in a checkbox list that shows each one's size (needs a terminal)")
 	c.Flags().Bool("force-stale-locks", false, "unlock and remove worktrees whose lock holder is no longer running")
@@ -603,6 +616,8 @@ func runWorktreeCleanup(cmd *cobra.Command, args []string) error {
 	opts.merged, _ = cmd.Flags().GetBool("merged")
 	opts.deleteBranches, _ = cmd.Flags().GetBool("delete-branches")
 	opts.detached, _ = cmd.Flags().GetBool("detached")
+	keepBranches, _ := cmd.Flags().GetBool("keep-branches")
+	opts.deleteBranchesFromConfig = !cmd.Flags().Changed("delete-branches") && !keepBranches
 	opts.forceStaleLocks, _ = cmd.Flags().GetBool("force-stale-locks")
 	opts.discardDirty, _ = cmd.Flags().GetBool("discard-dirty")
 	if opts.merged {
@@ -762,6 +777,9 @@ func collectWorktreeCleanup(ctx context.Context, runner *git.ExecRunner, cfg *co
 	}
 	entries := parseWorktreePorcelain(string(out))
 	meta := loadWorktreeBranchMeta(ctx, runner, nil)
+	if opts.deleteBranchesFromConfig && cfg != nil {
+		opts.deleteBranches = cfg.Worktree.Cleanup.DeleteBranches
+	}
 
 	protected := map[string]bool{}
 	if cfg != nil {

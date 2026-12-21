@@ -165,7 +165,7 @@ gk ship --dry-run          # squash/version/changelog/tag/push 플랜 미리보�
 | 명령어 | 별칭 | 설명 |
 |---|---|---|
 | `gk branch list` | | `--stale <N>` / `--merged` / `--unmerged` / `--gone` 필터로 브랜치 목록 |
-| `gk branch clean` | | 보호 목록을 존중하며 병합된 브랜치 삭제; `--gone`으로 upstream이 삭제된 브랜치 대상 |
+| `gk branch clean` | | 보호 목록을 존중하며 병합된 브랜치 삭제; gk-parent나 머지된 PR의 대상 브랜치에 들어간 브랜치도 병합된 것으로 판정; `--gone`으로 upstream이 삭제된 브랜치 대상 |
 | `gk branch pick` | | 인터랙티브 브랜치 선택기 (비TTY 폴백 포함) |
 | `gk branch-check` | | 설정된 패턴에 대해 현재 브랜치 이름 검증 |
 | `gk switch [name]` | `gk sw` | 브랜치 전환; `--fetch`로 remote branch를 먼저 갱신, `-m`/`--main`으로 main 이동, `-d`/`--develop`으로 develop. 다른 worktree에 체크아웃된 브랜치는 `WORKTREE` 칸에 표시; protected 브랜치를 linked worktree로 가져오려 하면 확인을 물음(`--detach`로 보기만) |

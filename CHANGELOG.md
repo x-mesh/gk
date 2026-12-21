@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.171.1] - 2026-12-21
+
 ### Fixed
 
 - `--help` no longer shows a value after a flag that takes none. A word in backticks in the help text of 13 on/off flags made the help print it as a value: `--create-remote gh` for `gk push`, and `--ahead gk push`, `--fetch git fetch`, and three more in `gk log`. Users and agents who copied `gk push --create-remote gh` got the error "'gh' does not appear to be a git repository", because git read `gh` as the remote. The affected flags are in `gk push`, `gk log`, `gk pull`, `gk ship`, `gk worktree`, `gk worktree rename`, `gk config setup`, and `gk agents hook`. A test now fails when an on/off flag gets a value name in its help again.

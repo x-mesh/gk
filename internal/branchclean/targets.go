@@ -116,19 +116,18 @@ func mergedInto(ctx context.Context, r git.Runner, branch, ref string) (BranchSt
 // git branch -d judges a branch against its upstream, or HEAD when it has
 // none, not against the ref the cleaner proved it merged into. A stacked
 // branch whose upstream is its parent feature branch is refused even though
-// its work is in the base. So a merged candidate is checked again against
-// its target (Target, else base) right before deletion and deleted with -D
-// when the check passes. A squash-merged candidate is never an ancestor and
-// was proven by content when it was collected, so it always takes -D.
-// Anything else keeps -d, unless force asks for -D.
+// its work is in the base. A squash-merged candidate is never an ancestor,
+// so -d always refuses it. So a merged or squash-merged candidate is checked
+// again against its target (Target, else base) right before deletion and
+// deleted with -D when the check passes: the branch or the target can move
+// between collection and deletion. Anything else keeps -d, unless force asks
+// for -D.
 func DeleteFlag(ctx context.Context, r git.Runner, c CleanCandidate, base string, force bool) string {
 	if force {
 		return "-D"
 	}
 	switch c.Status {
-	case StatusSquashMerged:
-		return "-D"
-	case StatusMerged:
+	case StatusMerged, StatusSquashMerged:
 		target := c.Target
 		if target == "" {
 			target = base

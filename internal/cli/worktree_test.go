@@ -1938,6 +1938,38 @@ func TestResolveWorktreePath_RejectsProjectWithSeparator(t *testing.T) {
 
 // --- worktree list helpers ---
 
+// A new branch cut from a remote-tracking base must not track that base:
+// with origin/develop as upstream, a plain push or pull targets develop.
+// The same branch name on the remote is the one start point that keeps tracking.
+func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	repo := testutil.NewRepo(t)
+	repo.AddRemote("origin", t.TempDir())
+	head := strings.TrimSpace(repo.RunGit("rev-parse", "HEAD"))
+	repo.RunGit("update-ref", "refs/remotes/origin/develop", head)
+	repo.RunGit("update-ref", "refs/remotes/origin/fix/same", head)
+
+	feat := filepath.Join(t.TempDir(), "feat")
+	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "origin/develop", "--no-init", feat, "feat/x")
+	if err := root.Execute(); err != nil {
+		t.Fatalf("add failed: %v\nout: %s", err, buf.String())
+	}
+	if got, err := testutil.Attach(t, feat).TryGit("rev-parse", "--abbrev-ref", "@{upstream}"); err == nil {
+		t.Errorf("feat/x upstream = %s, want none", strings.TrimSpace(got))
+	}
+
+	same := filepath.Join(t.TempDir(), "same")
+	root2, buf2 := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "origin/fix/same", "--no-init", same, "fix/same")
+	if err := root2.Execute(); err != nil {
+		t.Fatalf("add same-name failed: %v\nout: %s", err, buf2.String())
+	}
+	if got := strings.TrimSpace(testutil.Attach(t, same).RunGit("rev-parse", "--abbrev-ref", "@{upstream}")); got != "origin/fix/same" {
+		t.Errorf("fix/same upstream = %s, want origin/fix/same", got)
+	}
+}
+
 // Creating a branch via worktree add must record its fork parent so
 // SOURCE / gk status / gk land --promote resolve against the real base.
 func TestWorktreeAdd_RecordsParent(t *testing.T) {

@@ -168,6 +168,7 @@ func ensureRunWorktree(ctx context.Context, cmd *cobra.Command, runner *git.Exec
 	from, _ := cmd.Flags().GetString("from")
 	gitArgs := []string{"worktree", "add"}
 	if newBranch {
+		gitArgs = append(gitArgs, newBranchTrackArgs(ref, from)...)
 		gitArgs = append(gitArgs, "-b", ref, resolved)
 		if from != "" {
 			gitArgs = append(gitArgs, from)

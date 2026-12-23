@@ -1454,7 +1454,7 @@ func newBranchTrackArgs(ctx context.Context, runner git.Runner, branch, from str
 	if from == "" {
 		return nil
 	}
-	name := strings.TrimPrefix(from, "refs/remotes/")
+	name := strings.TrimPrefix(strings.TrimPrefix(from, "refs/"), "remotes/")
 	if out, _, err := runner.Run(ctx, "remote"); err == nil {
 		for _, remote := range strings.Fields(string(out)) {
 			if name == remote+"/"+branch {

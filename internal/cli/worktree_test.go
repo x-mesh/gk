@@ -1951,6 +1951,7 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 	repo.RunGit("update-ref", "refs/remotes/origin/develop", head)
 	repo.RunGit("update-ref", "refs/remotes/origin/fix/same", head)
 	repo.RunGit("update-ref", "refs/remotes/origin/feat/same", head)
+	repo.RunGit("update-ref", "refs/remotes/origin/fix/short", head)
 
 	feat := filepath.Join(t.TempDir(), "feat")
 	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "origin/develop", "--no-init", feat, "feat/x")
@@ -1968,6 +1969,16 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 	}
 	if got := strings.TrimSpace(testutil.Attach(t, same).RunGit("rev-parse", "--abbrev-ref", "@{upstream}")); got != "origin/fix/same" {
 		t.Errorf("fix/same upstream = %s, want origin/fix/same", got)
+	}
+
+	// `remotes/<remote>/<branch>` names the same ref as `<remote>/<branch>`.
+	short := filepath.Join(t.TempDir(), "short")
+	root5, buf5 := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "remotes/origin/fix/short", "--no-init", short, "fix/short")
+	if err := root5.Execute(); err != nil {
+		t.Fatalf("add remotes/ form failed: %v\nout: %s", err, buf5.String())
+	}
+	if got := strings.TrimSpace(testutil.Attach(t, short).RunGit("rev-parse", "--abbrev-ref", "@{upstream}")); got != "origin/fix/short" {
+		t.Errorf("fix/short upstream = %s, want origin/fix/short", got)
 	}
 
 	// A base whose name only ends in the branch name is still a base.

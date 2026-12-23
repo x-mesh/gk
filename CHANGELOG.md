@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gk worktree add -b <branch> --from <remote>/<base>` no longer sets the base as the upstream of the new branch. Before, a branch cut from `origin/develop` tracked `origin/develop`, so a plain `git push` or `git pull` in that worktree targeted `develop`. The first `gk push` now sets the upstream to the branch's own remote branch. A start point that is the same branch name on a remote (`-b fix/x --from origin/fix/x`) still tracks it. `gk worktree run` and the interactive `gk worktree add` create branches the same way.
+- The raw-git hint for `git log A..B` stays quiet when the command has a flag that `gk log` lacks, such as `--no-merges`, `--merges` or `--stat`. Before, the PreToolUse hook answered `git log A..B --no-merges` with "use git-kit log A..B", which returns the merge commits too.
 - `gk branch clean` checks a squash-merged branch again right before it deletes it. Before, it force-deleted the branch with the result of the earlier check. A commit added to the branch after that check, for example while the selection list was open, was lost. Now gk force-deletes the branch only when its merge target, or the base when it has none, still contains all of its work. Otherwise gk uses `git branch -d`, which keeps a branch with unmerged work, as for a merged branch.
 
 ## [0.171.1] - 2026-12-21

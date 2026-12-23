@@ -1258,6 +1258,7 @@ func runWorktreeAdd(cmd *cobra.Command, args []string) error {
 		if branch == "" {
 			return fmt.Errorf("--new requires a branch name (e.g. gk worktree add <path> <branch> -b)")
 		}
+		gitArgs = append(gitArgs, newBranchTrackArgs(ctx, runner, branch, from)...)
 		gitArgs = append(gitArgs, "-b", branch)
 	}
 	gitArgs = append(gitArgs, resolvedPath)
@@ -1440,6 +1441,28 @@ func remoteTrackingBranch(ctx context.Context, runner git.Runner, branch string)
 		}
 	}
 	return "", cands
+}
+
+// newBranchTrackArgs returns the tracking flag for a branch that
+// `git worktree add -b <branch>` cuts from <from>. With git's default
+// branch.autoSetupMerge, a branch cut from a remote-tracking ref tracks
+// that ref, so a feature branch cut from origin/develop pulls from and
+// pushes to develop. Only <remote>/<branch>, the same branch on a remote,
+// keeps the default; the first push sets the upstream of every other new
+// branch.
+func newBranchTrackArgs(ctx context.Context, runner git.Runner, branch, from string) []string {
+	if from == "" {
+		return nil
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(from, "refs/"), "remotes/")
+	if out, _, err := runner.Run(ctx, "remote"); err == nil {
+		for _, remote := range strings.Fields(string(out)) {
+			if name == remote+"/"+branch {
+				return nil
+			}
+		}
+	}
+	return []string{"--no-track"}
 }
 
 // recordWorktreeParent best-effort writes `branch.<branch>.gk-parent`
@@ -2764,6 +2787,7 @@ func worktreeTUIAdd(ctx context.Context, runner *git.ExecRunner, cfg *config.Con
 	gitArgs := []string{"worktree", "add"}
 	switch {
 	case createBranch:
+		gitArgs = append(gitArgs, newBranchTrackArgs(ctx, runner, branchName, fromRef)...)
 		gitArgs = append(gitArgs, "-b", branchName, resolved)
 		if fromRef != "" {
 			gitArgs = append(gitArgs, fromRef)

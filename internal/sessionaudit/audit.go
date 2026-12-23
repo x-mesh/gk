@@ -2253,6 +2253,12 @@ func gitSegmentFinding(subcmd string, args []string) string {
 	case isRawHistorySearch(subcmd, args):
 		return "raw-history-search"
 	case isRawRangeCompare(subcmd, args):
+		// gk log takes the range, but not every flag beside it. `git log A..B
+		// --no-merges` restated as `gk log A..B` returns the merge commits too,
+		// so a flag outside gkLogExpressibleFlags gets no hint, as in isRawLogQuery.
+		if subcmd == "log" && !logExpressibleByGkLog(args) {
+			return ""
+		}
 		return "raw-range-compare"
 	case isRawBranchList(subcmd, args):
 		return "raw-branch-list"

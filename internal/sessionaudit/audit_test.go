@@ -1201,6 +1201,15 @@ func TestGitSegmentFinding_ContextVsSearchVsSurvey(t *testing.T) {
 		{"log path scoped beyond slice", "log", []string{"-20", "--", "internal/"}, "raw-history-search"},
 		{"log grep beyond slice", "log", []string{"-20", "--grep=fix"}, "raw-history-search"},
 		{"log range beyond slice", "log", []string{"-20", "main..HEAD"}, "raw-range-compare"},
+
+		// A range beside a flag gk log cannot express selects a different commit
+		// set under `gk log A..B`, so the hint stays quiet. A flag gk log has
+		// keeps the swap.
+		{"log range no-merges", "log", []string{"v0.115.0..origin/develop", "--no-merges", "--format=%h %s"}, ""},
+		{"log range merges", "log", []string{"--merges", "main..HEAD"}, ""},
+		{"log range stat", "log", []string{"--stat", "main..HEAD"}, ""},
+		{"log range template format", "log", []string{"main..HEAD", "--format=%h %s"}, "raw-range-compare"},
+		{"rev-list range count", "rev-list", []string{"--count", "main..HEAD"}, "raw-range-compare"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

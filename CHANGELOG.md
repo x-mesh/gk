@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- New config key `worktree.cleanup.delete_branches` (default `false`). When it is `true`, `gk worktree cleanup` deletes the branch of each worktree it removes, as if `--delete-branches` were passed. Before, cleanup left the branches, so merged branches piled up after each sweep. Under `-g` each repository reads its own `.gk.yaml`. `--keep-branches` keeps the branches for one run and cannot be combined with `--delete-branches`. gk still checks the branch against its merge target again before `git branch -D`.
+- `gk branch clean` also checks a branch that is not merged into the base against its `gk-parent` and the base of its merged PRs. Before, it judged only against the base branch, so a repository that merges into `develop` needed `--base develop`, and `git branch -d` refused a stacked branch whose upstream is its parent branch. `--dry-run` prints `would delete: <branch> (merged into <ref>)`. Without a GitHub remote only `gk-parent` is used, and a failed PR lookup prints one warning.
+
 ### Fixed
 
 - `gk worktree add -b <branch> --from <remote>/<base>` no longer sets the base as the upstream of the new branch. Before, a branch cut from `origin/develop` tracked `origin/develop`, so a plain `git push` or `git pull` in that worktree targeted `develop`. The first `gk push` now sets the upstream to the branch's own remote branch. A start point that is the same branch name on a remote (`-b fix/x --from origin/fix/x`) still tracks it. `gk worktree run` and the interactive `gk worktree add` create branches the same way.

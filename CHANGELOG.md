@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.172.0] - 2026-12-23
+
 ### Added
 
 - New config key `worktree.cleanup.delete_branches` (default `false`). When it is `true`, `gk worktree cleanup` deletes the branch of each worktree it removes, as if `--delete-branches` were passed. Before, cleanup left the branches, so merged branches piled up after each sweep. Under `-g` each repository reads its own `.gk.yaml`. `--keep-branches` keeps the branches for one run and cannot be combined with `--delete-branches`. gk still checks the branch against its merge target again before `git branch -D`.

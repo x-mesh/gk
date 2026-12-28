@@ -117,6 +117,9 @@ func pullCoreCmd(t *testing.T, dir string) *cobra.Command {
 	flagRepo = dir
 	t.Cleanup(func() { flagRepo = prev })
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// A pull.rebase in the developer's own git config counts as a chosen strategy.
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 
 	cmd := &cobra.Command{Use: "pull", RunE: runPull}
 	cmd.Flags().String("base", "", "")

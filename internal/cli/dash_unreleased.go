@@ -43,43 +43,25 @@ func collectDashUnreleased(ctx context.Context, runner git.Runner, remote, relea
 	releaseRef := "refs/remotes/" + remote + "/" + releaseBase
 	hasRelease := releaseBase != "" && refExists(ctx, runner, releaseRef)
 
+	bases := unreleasedBases(releaseBase, merged)
+	type outcome struct {
+		group *dashUnreleasedGroup
+		notes []string
+	}
+	outcomes := make([]outcome, len(bases))
+	forEach(len(bases), dashForecastWorkers, func(i int) {
+		notHeldBy := ""
+		if bases[i] != releaseBase && hasRelease {
+			notHeldBy = releaseBase
+		}
+		outcomes[i].group, outcomes[i].notes = unreleasedGroup(ctx, runner, remote, bases[i], notHeldBy)
+	})
 	var groups []dashUnreleasedGroup
-	for _, base := range unreleasedBases(releaseBase, merged) {
-		tip := "refs/remotes/" + remote + "/" + base
-		if !refExists(ctx, runner, tip) {
-			continue
+	for _, o := range outcomes {
+		notes = append(notes, o.notes...)
+		if o.group != nil {
+			groups = append(groups, *o.group)
 		}
-		revs := []string{tip}
-		since := ""
-		if out, _, err := runner.Run(ctx, "describe", "--tags", "--abbrev=0", tip); err == nil {
-			if tag := strings.TrimSpace(string(out)); tag != "" {
-				since = tag
-				revs = append(revs, "^refs/tags/"+tag)
-			}
-		}
-		if base != releaseBase && hasRelease {
-			revs = append(revs, "^"+releaseRef)
-			if since == "" {
-				since = remote + "/" + releaseBase
-			}
-		}
-		if since == "" {
-			continue
-		}
-		prs, err := listReleasePRs(ctx, runner, revs...)
-		if err != nil {
-			notes = append(notes, "unreleased "+base+": "+err.Error())
-			continue
-		}
-		g := dashUnreleasedGroup{Base: base, Since: since, PRs: prs}
-		out, _, err := runner.Run(ctx, append([]string{"rev-list", "--count"}, revs...)...)
-		if err == nil {
-			g.Commits, err = strconv.Atoi(strings.TrimSpace(string(out)))
-		}
-		if err != nil {
-			notes = append(notes, "unreleased "+base+": count commits: "+err.Error())
-		}
-		groups = append(groups, g)
 	}
 
 	// A branch cut from another holds that branch's pull requests too.
@@ -117,6 +99,46 @@ func collectDashUnreleased(ctx context.Context, runner git.Runner, remote, relea
 		sort.Sort(sort.Reverse(sort.IntSlice(g.NotFetched)))
 	}
 	return groups, notes
+}
+
+// unreleasedGroup reads the commits of <remote>/<base> after its latest tag,
+// less those that <remote>/<releaseBase> holds when releaseBase is set. It
+// returns nil for a branch that does not exist or has no starting point.
+func unreleasedGroup(ctx context.Context, runner git.Runner, remote, base, releaseBase string) (*dashUnreleasedGroup, []string) {
+	tip := "refs/remotes/" + remote + "/" + base
+	if !refExists(ctx, runner, tip) {
+		return nil, nil
+	}
+	revs := []string{tip}
+	since := ""
+	if out, _, err := runner.Run(ctx, "describe", "--tags", "--abbrev=0", tip); err == nil {
+		if tag := strings.TrimSpace(string(out)); tag != "" {
+			since = tag
+			revs = append(revs, "^refs/tags/"+tag)
+		}
+	}
+	if releaseBase != "" {
+		revs = append(revs, "^refs/remotes/"+remote+"/"+releaseBase)
+		if since == "" {
+			since = remote + "/" + releaseBase
+		}
+	}
+	if since == "" {
+		return nil, nil
+	}
+	prs, err := listReleasePRs(ctx, runner, revs...)
+	if err != nil {
+		return nil, []string{"unreleased " + base + ": " + err.Error()}
+	}
+	g := &dashUnreleasedGroup{Base: base, Since: since, PRs: prs}
+	out, _, err := runner.Run(ctx, append([]string{"rev-list", "--count"}, revs...)...)
+	if err == nil {
+		g.Commits, err = strconv.Atoi(strings.TrimSpace(string(out)))
+	}
+	if err != nil {
+		return g, []string{"unreleased " + base + ": count commits: " + err.Error()}
+	}
+	return g, nil
 }
 
 // dashReleaseBase is the release branch: base when the config names one, and

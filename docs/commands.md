@@ -4808,6 +4808,7 @@ gk dash only reads.
 It sends GraphQL queries and runs `git merge-tree`.
 It does not change a ref, the index, or a worktree.
 The one exception is `--fetch`: it runs `git fetch`, which updates the remote-tracking branches.
+gk dash saves its last result in the git dir (`gk-github-cache`), in a file that only you can read.
 
 #### Sections
 
@@ -4839,6 +4840,9 @@ If GitHub has more items, the section header shows the shown count.
 #### Screen
 
 In a terminal, gk dash opens a screen.
+In a repository, the screen opens with the last result if it is less than 24 hours old.
+The header marks this result `saved` and shows its time until GitHub answers.
+`--json` and piped output never show a saved result.
 Auto-refresh is on: the screen reads again at each `--interval`.
 Press `w` to turn it off.
 One refresh costs 3 GraphQL points, in a repository and with `--org`.

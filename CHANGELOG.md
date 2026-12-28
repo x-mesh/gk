@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `gk watch` runs git only for the worktrees that changed. Before, each refresh read the branch and worktree lists of every repository and ran `git status` in every worktree. On a folder with 18 worktrees, a refresh with no change took 154 ms and 47 git processes, and takes 2.5 ms and no git process now. A refresh that scans every worktree took 156 ms and takes 89 ms. A worktree without a file watcher is scanned on the 12s heartbeat, or on `--interval` when that is longer, and no longer on the event of another worktree. A change that a watcher misses can take about a minute to show, and before it took 12 s. `r` reads everything again.
+- The dashboard of `gk watch` draws before the first GitHub Actions reply, and the CI marks fill in when it arrives. Before, it waited up to 3 s for that reply.
+- The screen of `gk dash` opens with the result of the last run in the same repository, marked `saved` with its time, until GitHub answers. Before, it stayed empty until then: on x-mesh/gk the PRs showed after about 1.3 s and show after 0.06 s now. A result older than 24 hours is not used, and `--json` and piped output never show a saved result. The result is in `gk-github-cache` in the git dir, in a file that only you can read.
+- `gk dash` runs its local git reads next to the GitHub queries, and an auto-refresh reuses them while the refs and the git config are unchanged, for at most a minute. In a repository with no change, a refresh runs one `git status` for each worktree that has a branch checked out, where it ran about 25 git commands on x-mesh/gk before. `r` reads everything again.
+
+### Fixed
+
+- The live feed of a single worktree (`gk watch` and `gk status --watch`) shows an edit that lands within `--interval` of the last refresh as soon as the interval ends. Before, it dropped that edit, which then showed on the next 12s heartbeat: in one run a second edit showed after 11.7 s, and shows after 1.7 s now.
+
 ## [0.172.0] - 2026-12-23
 
 ### Added

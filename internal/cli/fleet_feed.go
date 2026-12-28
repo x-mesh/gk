@@ -64,7 +64,7 @@ func scanWorktreeChanges(ctx context.Context, runner *git.ExecRunner, root strin
 		if cacheable && applyCachedStats(root, key, s.sigs) {
 			return s
 		}
-		for p, ds := range changeDiffProfile(ctx, runner) {
+		for p, ds := range changeDiffProfile(ctx, runner, s.sigs) {
 			if sig, ok := s.sigs[p]; ok {
 				sig.added, sig.removed = ds.added, ds.removed
 				sig.symbols = strings.Join(ds.symbols, ", ")

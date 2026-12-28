@@ -155,15 +155,17 @@ func runFleetCore(cmd *cobra.Command, autoSingleWatch bool) error {
 	if multi {
 		sem := newFleetLimiter(fleetConcurrency())
 		if streamEvents {
-			gather := func(gctx context.Context) ([]fleetEntryJSON, error) {
-				return gatherFleetMulti(gctx, ids, sem, fleetRepoTimeout, feedStats), nil
+			gather := func(gctx context.Context, round *fleetPollRound) ([]fleetEntryJSON, error) {
+				return gatherFleetMulti(gctx, ids, sem, fleetRepoTimeout, feedStats, round), nil
 			}
 			ci.start(ctx)
 			return runFleetEvents(ctx, cmd, withFleetCIBaseline(ci, gather),
 				time.Duration(resolveFleetInterval(cmd, true))*time.Second, fleetNotifyConfig())
 		}
-		entries := gatherFleetMulti(ctx, ids, sem, fleetRepoTimeout, feedStats)
-		ci.settleFirst(ctx, entries)
+		entries := gatherFleetMulti(ctx, ids, sem, fleetRepoTimeout, feedStats, nil)
+		if JSONOut() || !ui.IsTerminal() {
+			ci.settleFirst(ctx, entries)
+		}
 		if JSONOut() {
 			return emitAgentResult(cmd.OutOrStdout(), entries)
 		}
@@ -174,7 +176,6 @@ func runFleetCore(cmd *cobra.Command, autoSingleWatch bool) error {
 		}
 		interval := resolveFleetInterval(cmd, true)
 		filter, _ := resolveFleetFilter(cmd, true) // validated above
-		ci.start(ctx)
 		return runFleetMultiTUI(ctx, cmd, ids, sem, entries, time.Duration(interval)*time.Second, feedStats, filter)
 	}
 
@@ -184,19 +185,21 @@ func runFleetCore(cmd *cobra.Command, autoSingleWatch bool) error {
 	runner := &git.ExecRunner{Dir: RepoFlag(), ExtraEnv: []string{"GIT_OPTIONAL_LOCKS=0"}}
 
 	if streamEvents {
-		gather := func(gctx context.Context) ([]fleetEntryJSON, error) {
-			return gatherFleet(gctx, runner, feedStats)
+		gather := func(gctx context.Context, round *fleetPollRound) ([]fleetEntryJSON, error) {
+			return gatherFleet(gctx, runner, feedStats, round)
 		}
 		ci.start(ctx)
 		return runFleetEvents(ctx, cmd, withFleetCIBaseline(ci, gather),
 			time.Duration(resolveFleetInterval(cmd, false))*time.Second, fleetNotifyConfig())
 	}
 
-	entries, err := gatherFleet(ctx, runner, feedStats)
+	entries, err := gatherFleet(ctx, runner, feedStats, nil)
 	if err != nil {
 		return err
 	}
-	ci.settleFirst(ctx, entries)
+	if JSONOut() || !ui.IsTerminal() {
+		ci.settleFirst(ctx, entries)
+	}
 
 	// Machine-readable snapshot: emit once and exit. A GUI/agent polls this.
 	if JSONOut() {
@@ -219,7 +222,6 @@ func runFleetCore(cmd *cobra.Command, autoSingleWatch bool) error {
 		return runChangeWatch(cmd)
 	}
 	filter, _ := resolveFleetFilter(cmd, false) // validated above
-	ci.start(ctx)
 	return runFleetTUI(ctx, cmd, runner, entries, time.Duration(interval)*time.Second, feedStats, filter)
 }
 
@@ -253,16 +255,20 @@ func resolveFleetFeedStats(cmd *cobra.Command) bool {
 // dirty probe) plus the supervision fields. The bare worktree is skipped — it
 // holds no working state. Per-worktree enrichment runs concurrently: each entry
 // is independent, so a handful of worktrees stay snappy under a 2s poll.
-func gatherFleet(ctx context.Context, runner *git.ExecRunner, withStats bool) ([]fleetEntryJSON, error) {
+func gatherFleet(ctx context.Context, runner *git.ExecRunner, withStats bool, round *fleetPollRound) ([]fleetEntryJSON, error) {
 	root := runner.Dir
 	if root == "" {
 		root, _ = os.Getwd()
 	}
+	current := ""
 	if r, _, ok := repoRootAndCommonDir(ctx, root); ok {
-		root = r
+		root, current = r, r
+		if resolved, err := filepath.EvalSymlinks(r); err == nil {
+			current = resolved
+		}
 	}
 	sem := newFleetLimiter(fleetConcurrency())
-	return gatherFleetRepo(ctx, runner, filepath.Base(root), root, currentWorktreePath(ctx, runner), sem, withStats)
+	return gatherFleetRepo(ctx, runner, filepath.Base(root), root, current, sem, withStats, round)
 }
 
 // gatherFleetRepo enriches one repo's worktrees, tagging every entry with the
@@ -272,15 +278,14 @@ func gatherFleet(ctx context.Context, runner *git.ExecRunner, withStats bool) ([
 // one-shot `worktree list`/meta queries run outside sem; gating the repo level
 // on the same semaphore would deadlock (repos holding every slot while their
 // worktrees wait for one).
-func gatherFleetRepo(ctx context.Context, runner *git.ExecRunner, label, root, current string, sem chan struct{}, withStats bool) ([]fleetEntryJSON, error) {
-	stdout, stderr, err := runner.Run(ctx, "worktree", "list", "--porcelain")
+func gatherFleetRepo(ctx context.Context, runner *git.ExecRunner, label, root, current string, sem chan struct{}, withStats bool, round *fleetPollRound) ([]fleetEntryJSON, error) {
+	now := time.Now()
+	_, common, hasCommon := repoRootAndCommonDir(ctx, root)
+	listing, stderr, err := loadFleetRepoListing(ctx, runner, common, now)
 	if err != nil {
 		return nil, fmt.Errorf("fleet: worktree list: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
-	entries := parseWorktreePorcelain(string(stdout))
-	meta, base := loadWorktreeBranchMetaWithBase(ctx, runner, worktreeBranchNames(entries))
-	now := time.Now()
-	_, common, hasCommon := repoRootAndCommonDir(ctx, root)
+	entries, meta, base := listing.entries, listing.meta, listing.base
 	ci := fleetCI()
 
 	live := make([]WorktreeEntry, 0, len(entries))
@@ -301,7 +306,7 @@ func gatherFleetRepo(ctx context.Context, runner *git.ExecRunner, label, root, c
 				sem <- struct{}{}
 				defer func() { <-sem }()
 			}
-			e := enrichFleetEntry(ctx, live[i], meta, current, base, now, withStats)
+			e := enrichFleetEntry(ctx, live[i], meta, current, base, now, withStats, round)
 			e.Repo = label
 			e.RepoRoot = root
 			if hasCommon && !live[i].Detached && live[i].Branch != "" {
@@ -485,14 +490,14 @@ func resolveFleetInterval(cmd *cobra.Command, multi bool) int {
 // single synthetic status:"error" entry so it never silently vanishes from the
 // snapshot. GIT_OPTIONAL_LOCKS=0 keeps fleet's read-only probes from contending
 // on index.lock with the agents editing in those repos.
-func gatherFleetMulti(ctx context.Context, repos []repoIdent, sem chan struct{}, perRepo time.Duration, withStats bool) []fleetEntryJSON {
+func gatherFleetMulti(ctx context.Context, repos []repoIdent, sem chan struct{}, perRepo time.Duration, withStats bool, round *fleetPollRound) []fleetEntryJSON {
 	// Current must mean "the worktree the PROCESS is standing in" — computed
 	// once from the process location, not per repo. Each scanned repo has a
 	// checked-out root worktree, and marking those current (the old per-repo
 	// probe) branded every repo "active", neutering the activity filter and
 	// handing watchers to all of them. In a parent-directory scan the honest
 	// answer is usually: none.
-	current := processCwdWorktree(ctx)
+	current := round.cwdWorktree(ctx)
 	out := make([][]fleetEntryJSON, len(repos))
 	var wg sync.WaitGroup
 	for i := range repos {
@@ -503,7 +508,7 @@ func gatherFleetMulti(ctx context.Context, repos []repoIdent, sem chan struct{},
 			rctx, cancel := context.WithTimeout(ctx, perRepo)
 			defer cancel()
 			runner := &git.ExecRunner{Dir: id.Root, ExtraEnv: []string{"GIT_OPTIONAL_LOCKS=0"}}
-			entries, err := gatherFleetRepo(rctx, runner, id.Label, id.Root, current, sem, withStats)
+			entries, err := gatherFleetRepo(rctx, runner, id.Label, id.Root, current, sem, withStats, round)
 			if err != nil {
 				out[i] = []fleetEntryJSON{{
 					Repo:     id.Label,
@@ -548,7 +553,7 @@ func fleetGatherErr(err error) string {
 // entry: dirty roll-up, paused-op detection, activity staleness, and
 // parent/land-readiness. Every probe is best-effort — a failure degrades the
 // affected field, never the whole entry.
-func enrichFleetEntry(ctx context.Context, e WorktreeEntry, meta map[string]worktreeBranchMeta, current, base string, now time.Time, withStats bool) fleetEntryJSON {
+func enrichFleetEntry(ctx context.Context, e WorktreeEntry, meta map[string]worktreeBranchMeta, current, base string, now time.Time, withStats bool, round *fleetPollRound) fleetEntryJSON {
 	f := fleetEntryJSON{
 		Path:    e.Path,
 		Branch:  e.Branch,
@@ -568,7 +573,7 @@ func enrichFleetEntry(ctx context.Context, e WorktreeEntry, meta map[string]work
 	// pair of porcelain runs: counts, per-path signatures (the feed's diff
 	// input), and the most recently touched file all come from a single
 	// --no-optional-locks pass.
-	scan := scanWorktreeChanges(ctx, wr, e.Path, withStats)
+	scan := round.scan(ctx, wr, e, withStats, now)
 	f.Dirty = dirtyPtrIfAny(scan.dirty)
 	f.sigs = scan.sigs
 	f.LastChange = scan.newestPath
@@ -1437,6 +1442,8 @@ type fleetModel struct {
 	// spaced by at least fsPollGap; an event arriving inside that window arms a
 	// cooldown timer (deferred) instead of polling immediately.
 	ws            *fleetWatchSet
+	scans         *fleetScanCache
+	ci            *fleetCITracker
 	polling       bool // a poll is in flight
 	deferred      bool // a rate-limited poll is armed and waiting out the gap
 	fsPending     bool // an event landed mid-poll — re-poll once this one lands
@@ -1483,12 +1490,38 @@ func (m fleetModel) viewEntries() []fleetEntryJSON {
 func (m fleetModel) Init() tea.Cmd {
 	// First snapshot is already rendered from runFleet; schedule the data poll,
 	// the once-a-second clock heartbeat, and (when available) the fs listener.
-	return tea.Batch(m.tickCmd(), m.clockTickCmd(), waitFleetFSCmd(m.ws))
+	return tea.Batch(m.tickCmd(), m.clockTickCmd(), waitFleetFSCmd(m.ws), m.ciBaselineCmd())
+}
+
+// fleetCIBaselineMsg reports that the first CI answer is in the tracker.
+type fleetCIBaselineMsg struct{}
+
+// awaitCIBaseline holds the data polls until the first CI answer arrives, so
+// the dashboard can draw before GitHub replies. A poll that ran earlier would
+// report a run that finished before the watch started as a fresh event.
+func (m *fleetModel) awaitCIBaseline(ci *fleetCITracker) {
+	m.ci = ci
+	m.polling = ci != nil && ci.client != nil
+}
+
+func (m fleetModel) ciBaselineCmd() tea.Cmd {
+	if m.ci == nil || m.ci.client == nil {
+		return nil
+	}
+	entries := append([]fleetEntryJSON(nil), m.entries...)
+	return func() tea.Msg {
+		m.ci.settleFirst(m.ctx, entries)
+		return fleetCIBaselineMsg{}
+	}
 }
 
 func (m fleetModel) tickCmd() tea.Cmd {
 	seq := m.tickSeq
-	return tea.Tick(fleetTickInterval(m.interval, m.ws), func(time.Time) tea.Msg { return fleetRepollMsg{seq} })
+	wait := fleetTickInterval(m.interval, m.ws)
+	if m.scans != nil {
+		wait = m.scans.nextTick(time.Now())
+	}
+	return tea.Tick(wait, func(time.Time) tea.Msg { return fleetRepollMsg{seq} })
 }
 
 func (m fleetModel) clockTickCmd() tea.Cmd {
@@ -1535,11 +1568,14 @@ func (g *pollGate) wait(now time.Time) time.Duration {
 func (g *pollGate) start(now time.Time) { g.last = now }
 
 // pollNow starts a poll immediately, reserving the in-flight slot.
-func (m *fleetModel) pollNow() tea.Cmd {
+func (m *fleetModel) pollNow() tea.Cmd { return m.startPoll(false) }
+
+// startPoll is pollNow with the choice to rescan every worktree.
+func (m *fleetModel) startPoll(force bool) tea.Cmd {
 	m.polling = true
 	m.deferred = false
 	m.lastPollStart = time.Now()
-	return m.pollCmd()
+	return m.pollCmd(m.scans.round(m.lastPollStart, force))
 }
 
 // pollOrDefer starts a poll if the rate limit allows one now, otherwise arms a
@@ -1556,14 +1592,14 @@ func (m *fleetModel) pollOrDefer() tea.Cmd {
 	return m.pollNow()
 }
 
-func (m fleetModel) pollCmd() tea.Cmd {
+func (m fleetModel) pollCmd(round *fleetPollRound) tea.Cmd {
 	if m.multi {
 		return func() tea.Msg {
-			return fleetDataMsg{entries: gatherFleetMulti(m.ctx, m.repos, m.sem, fleetRepoTimeout, m.feedStats)}
+			return fleetDataMsg{entries: gatherFleetMulti(m.ctx, m.repos, m.sem, fleetRepoTimeout, m.feedStats, round)}
 		}
 	}
 	return func() tea.Msg {
-		entries, err := gatherFleet(m.ctx, m.runner, m.feedStats)
+		entries, err := gatherFleet(m.ctx, m.runner, m.feedStats, round)
 		return fleetDataMsg{entries: entries, err: err}
 	}
 }
@@ -1641,6 +1677,19 @@ func (m fleetModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Render-only heartbeat: advance the clock and re-arm. No git/fs work.
 		m.now = time.Time(msg)
 		return m, m.clockTickCmd()
+	case fleetCIBaselineMsg:
+		m.polling = false
+		m.ci.annotateAll(m.entries, time.Now())
+		m.ci.start(m.ctx)
+		if m.multi {
+			m.rebuildRows()
+		}
+		m.tickSeq++ // the timer armed by Init was refused while polls were held
+		if m.fsPending {
+			m.fsPending = false
+			return m, m.pollOrDefer()
+		}
+		return m, m.tickCmd()
 	case fleetDataMsg:
 		m.polling = false
 		if msg.err != nil {
@@ -1785,7 +1834,7 @@ func (m fleetModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// tickSeq++ retires the armed cooldown timer so it cannot fire a
 			// second, redundant poll on top of this one.
 			m.tickSeq++
-			return m, m.pollNow() // manual refresh now
+			return m, m.startPoll(true) // manual refresh now
 		}
 	}
 	return m, nil
@@ -1945,6 +1994,8 @@ func runFleetTUI(ctx context.Context, cmd *cobra.Command, runner *git.ExecRunner
 		notify: fleetNotifyConfig(),
 	}
 	defer m.ws.Close()
+	m.scans = newFleetScanCache(m.ws, interval)
+	m.awaitCIBaseline(fleetCI())
 	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffCompact, m.zoomDiffErr = watchDiffStart()
 	m.feed, m.prevSigs, _ = applyFeedDiff(m.prevSigs, initial, nil, m.now)
 	// The zoom's diff pane has backgrounds that differ on a light and on a dark

@@ -121,7 +121,7 @@ func changeSnapshot(ctx context.Context, runner *git.ExecRunner, root string) ma
 	if cacheable && applyCachedStats(root, key, sigs) {
 		return sigs
 	}
-	stats := changeDiffProfile(ctx, runner)
+	stats := changeDiffProfile(ctx, runner, sigs)
 	for path, sig := range sigs {
 		ds := stats[path]
 		if sig.xy == "??" {
@@ -194,13 +194,30 @@ const changeProfileSymbolCap = 3
 // function, not just the file. --no-optional-locks for the same reason as
 // changeSnapshot (never contend with the agent's own `git add` on
 // index.lock); -U0 keeps the payload to changed lines only.
-func changeDiffProfile(ctx context.Context, runner *git.ExecRunner) map[string]changeProfile {
+//
+// sigs is the change set the porcelain scan found. It says which of the two
+// diffs can have output, and the other is not run.
+func changeDiffProfile(ctx context.Context, runner *git.ExecRunner, sigs map[string]fileSig) map[string]changeProfile {
+	var staged, unstaged bool
+	for _, sig := range sigs {
+		if sig.xy == "??" {
+			continue
+		}
+		staged = staged || sig.xy[0] != ' '
+		unstaged = unstaged || sig.xy[1] != ' '
+	}
 	merged := map[string]changeProfile{}
-	for _, args := range [][]string{
-		{"--no-optional-locks", "diff", "-U0"},
-		{"--no-optional-locks", "diff", "--cached", "-U0"},
+	for _, d := range []struct {
+		run  bool
+		args []string
+	}{
+		{unstaged, []string{"--no-optional-locks", "diff", "-U0"}},
+		{staged, []string{"--no-optional-locks", "diff", "--cached", "-U0"}},
 	} {
-		out, _, err := runner.Run(ctx, args...)
+		if !d.run {
+			continue
+		}
+		out, _, err := runner.Run(ctx, d.args...)
 		if err != nil {
 			continue
 		}

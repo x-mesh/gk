@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -117,6 +118,57 @@ type fsWatcher struct {
 	// uses fsWatchTree and w.Add respectively.
 	tree func(string, int) (int, []string, error)
 	add  func(string) error
+	// epoch counts observed changes, before debouncing. partial is set once
+	// some path under the root is known to be unwatched, after which an
+	// unchanged epoch no longer proves an unchanged tree.
+	epoch   atomic.Uint64
+	partial atomic.Bool
+	// attrs is the last state seen per path in an attribute-only event. Owned
+	// by loop.
+	attrs map[string]fsAttrs
+}
+
+type fsAttrs struct {
+	mode  os.FileMode
+	size  int64
+	mtime int64
+}
+
+// attrNoise reports an attribute event that changed nothing git or the feed
+// reads. kqueue raises one for an access time or an extended attribute too, and
+// on macOS a file written minutes ago keeps receiving them, each of which would
+// otherwise cost a poll. The first event of a path always counts: there is
+// nothing yet to compare it with.
+func (fw *fsWatcher) attrNoise(ev fsnotify.Event) bool {
+	if ev.Op != fsnotify.Chmod {
+		if ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+			delete(fw.attrs, ev.Name)
+		}
+		return false
+	}
+	fi, err := os.Lstat(ev.Name)
+	if err != nil {
+		return false
+	}
+	now := fsAttrs{mode: fi.Mode(), size: fi.Size(), mtime: fi.ModTime().UnixNano()}
+	prev, seen := fw.attrs[ev.Name]
+	if fw.attrs == nil {
+		fw.attrs = map[string]fsAttrs{}
+	}
+	fw.attrs[ev.Name] = now
+	return seen && prev == now
+}
+
+func (fw *fsWatcher) changeEpoch() uint64 {
+	if fw == nil {
+		return 0
+	}
+	return fw.epoch.Load()
+}
+
+// complete reports whether every change under the root reaches this watcher.
+func (fw *fsWatcher) complete() bool {
+	return fw != nil && !fw.partial.Load()
 }
 
 // newFSWatcher sets up a watcher over the repo's working tree. costCap bounds
@@ -146,6 +198,7 @@ func newFSWatcher(ctx context.Context, runner *git.ExecRunner, debounce time.Dur
 	ignored[filepath.Join(root, ".git")] = true // never recurse into the gitdir
 
 	count := 0
+	partial := false
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			if isFDExhausted(err) {
@@ -153,6 +206,7 @@ func newFSWatcher(ctx context.Context, runner *git.ExecRunner, debounce time.Dur
 				// EMFILE), not just our Adds — same hard abort, same reason.
 				return err
 			}
+			partial = true
 			return nil // unreadable entry — skip, don't abort the walk
 		}
 		if !d.IsDir() {
@@ -171,6 +225,7 @@ func newFSWatcher(ctx context.Context, runner *git.ExecRunner, debounce time.Dur
 			if isFDExhausted(aerr) {
 				return aerr // hard abort: holding on would starve the process
 			}
+			partial = true
 			return nil // best-effort per directory
 		}
 		count++
@@ -189,6 +244,7 @@ func newFSWatcher(ctx context.Context, runner *git.ExecRunner, debounce time.Dur
 		done: make(chan struct{}), closed: make(chan struct{}), ignored: ignored,
 		runner: runner, ctx: ctx, cost: count, costCap: costCap,
 	}
+	fw.partial.Store(partial)
 	go fw.loop(debounce)
 	return fw, true
 }
@@ -210,6 +266,14 @@ func (fw *fsWatcher) loop(debounce time.Duration) {
 			if !ok {
 				return
 			}
+			if fw.attrNoise(ev) {
+				continue
+			}
+			fw.epoch.Add(1)
+			if filepath.Base(ev.Name) == ".gitignore" {
+				// The skipped directories were chosen under the old rules.
+				fw.partial.Store(true)
+			}
 			// A freshly created directory must be watched too, or edits inside
 			// it would go unseen until the next heartbeat — UNLESS it's
 			// gitignored (e.g. node_modules from an `npm install` mid-watch),
@@ -227,11 +291,15 @@ func (fw *fsWatcher) loop(debounce time.Duration) {
 					// descriptors nobody holds.
 				case fi.IsDir():
 					if !fw.ignored[ev.Name] && !fw.isIgnored(ev.Name) {
-						if err := fw.admitRuntimeDir(ev.Name); isFDExhausted(err) {
+						err := fw.admitRuntimeDir(ev.Name)
+						if isFDExhausted(err) {
 							// Keep no half-grown watcher after hitting the process fd
 							// wall. Closing it releases its descriptors and lets the
 							// caller's heartbeat polling take over completely.
 							return
+						}
+						if err != nil {
+							fw.partial.Store(true)
 						}
 					}
 				default:
@@ -269,6 +337,10 @@ func (fw *fsWatcher) loop(debounce time.Duration) {
 				timer.Reset(debounce)
 			}
 		case <-timerC:
+			// A write can land between a file's Create event and the watch on
+			// that file, and is never reported. This wake-up reads the tree
+			// after it, so it must not be answered from an earlier scan.
+			fw.epoch.Add(1)
 			select {
 			case fw.events <- struct{}{}:
 			default: // a pending signal is already queued — coalesce
@@ -276,6 +348,8 @@ func (fw *fsWatcher) loop(debounce time.Duration) {
 			timer, timerC = nil, nil
 		case <-fw.w.Errors:
 			// Best-effort: a transient watcher error shouldn't kill the feed.
+			// It can mean a dropped event or a path left unwatched.
+			fw.partial.Store(true)
 		case <-fw.done:
 			if timer != nil {
 				timer.Stop()
@@ -337,6 +411,7 @@ func (fw *fsWatcher) admitRuntimeDir(path string) error {
 			if isFDExhausted(err) {
 				return err
 			}
+			fw.partial.Store(true)
 			// Match startup's best-effort behavior for ordinary per-directory
 			// failures. Reserve the cost nevertheless: a failed Add can have
 			// opened descriptors before returning, and undercounting is unsafe.

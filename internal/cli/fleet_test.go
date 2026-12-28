@@ -507,7 +507,7 @@ func TestGatherFleet(t *testing.T) {
 	runner := &git.ExecRunner{Dir: repo.Dir}
 	ctx := context.Background()
 
-	entries, err := gatherFleet(ctx, runner, false)
+	entries, err := gatherFleet(ctx, runner, false, nil)
 	if err != nil {
 		t.Fatalf("gatherFleet: %v", err)
 	}
@@ -530,7 +530,7 @@ func TestGatherFleet(t *testing.T) {
 	}
 
 	repo.WriteFile("b.txt", "b") // untracked
-	entries, err = gatherFleet(ctx, runner, false)
+	entries, err = gatherFleet(ctx, runner, false, nil)
 	if err != nil {
 		t.Fatalf("gatherFleet (dirty): %v", err)
 	}

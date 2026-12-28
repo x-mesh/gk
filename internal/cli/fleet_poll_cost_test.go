@@ -75,14 +75,14 @@ func TestGatherFleetRepo_SecondPollSkipsSettledProbes(t *testing.T) {
 	repo.Checkout("feature")
 	repo.WriteFile("b.txt", "b")
 	repo.Commit("feature work")
-	repo.WriteFile("c.txt", "dirty") // untracked, so the stats path runs
+	repo.WriteFile("b.txt", "dirty") // tracked, so the stats path runs git diff
 
 	runner := &git.ExecRunner{Dir: repo.Dir}
 	ctx := context.Background()
 	sem := newFleetLimiter(fleetConcurrency())
 
 	counter := newGitCallCounter(t)
-	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, true); err != nil {
+	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, true, nil); err != nil {
 		t.Fatalf("first gather: %v", err)
 	}
 	// The first poll must actually pay for these, or the second poll's zero
@@ -97,7 +97,7 @@ func TestGatherFleetRepo_SecondPollSkipsSettledProbes(t *testing.T) {
 	}
 
 	counter.reset()
-	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, true); err != nil {
+	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, true, nil); err != nil {
 		t.Fatalf("second gather: %v", err)
 	}
 
@@ -145,7 +145,7 @@ func TestGatherFleetRepo_MovedTipReprobes(t *testing.T) {
 	ctx := context.Background()
 	sem := newFleetLimiter(fleetConcurrency())
 
-	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, false); err != nil {
+	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, false, nil); err != nil {
 		t.Fatalf("first gather: %v", err)
 	}
 
@@ -153,7 +153,7 @@ func TestGatherFleetRepo_MovedTipReprobes(t *testing.T) {
 	repo.Commit("moves the branch tip")
 
 	counter := newGitCallCounter(t)
-	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, false); err != nil {
+	if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, false, nil); err != nil {
 		t.Fatalf("second gather: %v", err)
 	}
 	if n := counter.get("--is-ancestor"); n == 0 {
@@ -259,7 +259,7 @@ func TestRunFleetEvents_FSChurnDoesNotOutpaceInterval(t *testing.T) {
 	const interval = 700 * time.Millisecond
 	var mu sync.Mutex
 	var starts []time.Time
-	gather := func(context.Context) ([]fleetEntryJSON, error) {
+	gather := func(context.Context, *fleetPollRound) ([]fleetEntryJSON, error) {
 		mu.Lock()
 		starts = append(starts, time.Now())
 		mu.Unlock()
@@ -490,7 +490,7 @@ func TestGatherFleetRepo_CachesStayBoundedAcrossCommits(t *testing.T) {
 	for i := range commits {
 		repo.WriteFile("b.txt", strconv.Itoa(i))
 		repo.Commit("move the tip")
-		if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, true); err != nil {
+		if _, err := gatherFleetRepo(ctx, runner, "repo", repo.Dir, repo.Dir, sem, true, nil); err != nil {
 			t.Fatalf("gather %d: %v", i, err)
 		}
 	}
@@ -886,5 +886,40 @@ func TestComputeForkPoints_FallbackAnchorIsNotMemoised(t *testing.T) {
 	if r, ok := forkPointCache.load(twoRefScope(repo.Dir, "feature", "parent"),
 		twoTipFingerprint(featureTip, parentTip)); ok {
 		t.Errorf("the trunk answer was memoised as %q under the scope naming parent", r.anchor)
+	}
+}
+
+// An event that lands inside the gap, or while a refresh is in flight, is
+// delayed and never dropped: the next timed refresh is a heartbeat away.
+func TestChangeWatchModel_FSEventInsideGapIsDeferred(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	for _, tc := range []struct {
+		name  string
+		setup func(*changeWatchModel, time.Time)
+	}{
+		{"inside the gap", func(m *changeWatchModel, now time.Time) { m.fsGate.start(now) }},
+		{"refresh in flight", func(m *changeWatchModel, _ time.Time) { m.refreshing = true }},
+	} {
+		now := time.Now()
+		m := newChangeWatchModel(cmd, 20*time.Millisecond)
+		m.runner = &git.ExecRunner{Dir: repo.Dir}
+		m.now = func() time.Time { return now }
+		tc.setup(m, now)
+
+		_, wake := m.Update(changeFSMsg{})
+		if wake == nil {
+			t.Fatalf("%s: the event was dropped", tc.name)
+		}
+		if _, again := m.Update(changeFSMsg{}); again != nil {
+			t.Errorf("%s: a second event armed a second timer", tc.name)
+		}
+		msg := wake()
+		now = now.Add(time.Second)
+		m.refreshing = false
+		if _, refresh := m.Update(msg); refresh == nil || !m.refreshing {
+			t.Errorf("%s: the deferred event did not refresh", tc.name)
+		}
 	}
 }

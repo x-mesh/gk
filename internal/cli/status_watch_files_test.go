@@ -172,7 +172,7 @@ func TestChangeDiffProfile(t *testing.T) {
 	runner := &git.ExecRunner{Dir: repo.Dir}
 	ctx := context.Background()
 
-	got := changeDiffProfile(ctx, runner)
+	got := changeDiffProfile(ctx, runner, changeSnapshot(ctx, runner, ""))
 	p, ok := got["a.go"]
 	if !ok {
 		t.Fatalf("a.go missing from profile: %v", got)

@@ -236,17 +236,17 @@ func TestFleetBranchCellKeepsMarkersInsideTheCell(t *testing.T) {
 func TestWithFleetCIBaselineSettlesOnlyTheFirstGather(t *testing.T) {
 	client := &fakeFleetCIClient{runs: []ghapi.WorkflowRun{{ID: 1, Name: "CI", Status: "completed", Conclusion: "success"}}}
 	tr := newFleetCITracker(client, time.Now())
-	gather := withFleetCIBaseline(tr, func(context.Context) ([]fleetEntryJSON, error) {
+	gather := withFleetCIBaseline(tr, func(context.Context, *fleetPollRound) ([]fleetEntryJSON, error) {
 		e := fleetEntryJSON{push: &fleetPush{slug: "x-mesh/gk", sha: "abc", at: time.Now()}}
 		tr.annotate(&e, time.Now()) // what gatherFleetRepo does
 		return []fleetEntryJSON{e}, nil
 	})
 
-	first, _ := gather(context.Background())
+	first, _ := gather(context.Background(), nil)
 	if first[0].CI == nil || first[0].CI.State != "success" || client.calls != 1 {
 		t.Fatalf("first = %+v calls=%d, want the finished run in the baseline", first[0].CI, client.calls)
 	}
-	if _, _ = gather(context.Background()); client.calls != 1 {
+	if _, _ = gather(context.Background(), nil); client.calls != 1 {
 		t.Fatalf("later gathers polled synchronously: calls=%d", client.calls)
 	}
 }

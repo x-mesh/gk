@@ -419,10 +419,10 @@ func (t *fleetCITracker) settleFirst(ctx context.Context, entries []fleetEntryJS
 
 // withFleetCIBaseline settles the first gather of an event stream, which is
 // the stream's silent baseline.
-func withFleetCIBaseline(t *fleetCITracker, gather func(context.Context) ([]fleetEntryJSON, error)) func(context.Context) ([]fleetEntryJSON, error) {
+func withFleetCIBaseline(t *fleetCITracker, gather fleetGather) fleetGather {
 	first := true
-	return func(ctx context.Context) ([]fleetEntryJSON, error) {
-		entries, err := gather(ctx)
+	return func(ctx context.Context, round *fleetPollRound) ([]fleetEntryJSON, error) {
+		entries, err := gather(ctx, round)
 		if err == nil && first {
 			first = false
 			t.settleFirst(ctx, entries)

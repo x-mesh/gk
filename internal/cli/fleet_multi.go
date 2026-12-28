@@ -344,6 +344,8 @@ func runFleetMultiTUI(ctx context.Context, cmd *cobra.Command, repos []repoIdent
 		notify:    fleetNotifyConfig(),
 	}
 	defer m.ws.Close()
+	m.scans = newFleetScanCache(m.ws, interval)
+	m.awaitCIBaseline(fleetCI())
 	m.feed, m.prevSigs, _ = applyFeedDiff(m.prevSigs, initial, nil, m.now)
 	m.rebuildRows()
 	m.zoomDiff, m.zoomDiffAuto, m.zoomDiffCompact, m.zoomDiffErr = watchDiffStart()

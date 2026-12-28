@@ -415,6 +415,16 @@ func (ws *fleetWatchSet) hasWatcher(path string) bool {
 	return ok
 }
 
+// watcher returns the live watcher of a worktree, or nil.
+func (ws *fleetWatchSet) watcher(path string) *fsWatcher {
+	if ws == nil {
+		return nil
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	return ws.watchers[path]
+}
+
 // Close tears down every watcher. The events channel stays open (readers see
 // no more sends); the TUI is quitting anyway.
 func (ws *fleetWatchSet) Close() {

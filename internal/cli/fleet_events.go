@@ -163,10 +163,13 @@ func feedEventsToStream(feed []fleetFeedEvent) []fleetStreamEvent {
 	return evs
 }
 
+// fleetGather takes one snapshot of the fleet. A nil round scans everything.
+type fleetGather func(ctx context.Context, round *fleetPollRound) ([]fleetEntryJSON, error)
+
 // runFleetEvents is the streaming loop: gather → diff → emit, driven by
 // fsnotify when available with the poll demoted to a heartbeat (same upgrade
 // as the TUI). Runs until ctx is cancelled (Ctrl-C / supervisor shutdown).
-func runFleetEvents(ctx context.Context, cmd *cobra.Command, gather func(context.Context) ([]fleetEntryJSON, error), interval time.Duration, notify map[string]string) error {
+func runFleetEvents(ctx context.Context, cmd *cobra.Command, gather fleetGather, interval time.Duration, notify map[string]string) error {
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	enc.SetEscapeHTML(false)
 
@@ -190,7 +193,7 @@ func runFleetEvents(ctx context.Context, cmd *cobra.Command, gather func(context
 	gate := pollGate{gap: fsPollGap(interval)}
 
 	gate.start(time.Now())
-	entries, err := gather(ctx)
+	entries, err := gather(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -200,6 +203,7 @@ func runFleetEvents(ctx context.Context, cmd *cobra.Command, gather func(context
 
 	ws := newFleetWatchSet(ctx, entries)
 	defer ws.Close()
+	scans := newFleetScanCache(ws, interval)
 	tick := time.NewTicker(fleetTickInterval(interval, ws))
 	defer tick.Stop()
 
@@ -234,13 +238,14 @@ func runFleetEvents(ctx context.Context, cmd *cobra.Command, gather func(context
 			// to run, so they must not arm another one after it.
 			drainFleetFS(fsCh)
 		}
-		gate.start(time.Now())
+		now := time.Now()
+		gate.start(now)
 
-		entries, err = gather(ctx)
+		entries, err = gather(ctx, scans.round(now, false))
 		if err != nil {
 			continue // transient gather failure: keep streaming, retry next wake
 		}
-		now := time.Now()
+		now = time.Now()
 		var feed []fleetFeedEvent
 		feed, sigState, _ = applyFeedDiff(sigState, entries, nil, now)
 		evs := append(fleetTransitions(prev, entries, now), feedEventsToStream(feed)...)

@@ -171,9 +171,9 @@ func (m *dashTUI) save() tea.Cmd {
 	if m.cache == nil || m.snap == nil || m.saved || m.err != nil || m.inFlight || m.partInFlight() {
 		return nil
 	}
-	cache, raw := m.cache, m.cache.encode(*m.snap)
+	cache, entry := m.cache, m.cache.encode(*m.snap)
 	return func() tea.Msg {
-		cache.store(raw)
+		cache.store(entry)
 		return nil
 	}
 }
@@ -230,7 +230,9 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if errors.As(msg.err, &rl) {
 			m.slowLimitUntil = rl.Reset
 		}
-		if m.snap != nil {
+		// A saved snapshot stays as it was saved. The first read applies every
+		// part that has ended by then.
+		if m.snap != nil && !m.saved {
 			p.apply(m.snap)
 			m.render()
 		}

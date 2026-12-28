@@ -227,3 +227,44 @@ func TestDashTUI_ManualRefreshDropsTheReusedAnswers(t *testing.T) {
 		t.Errorf("r listed the branches %d times, want 1", n)
 	}
 }
+
+// A slow read that ends first must not put new counts into the saved snapshot:
+// its "saved" mark and time would then be wrong for them.
+func TestDashTUI_SlowReadWaitsForTheFirstRead(t *testing.T) {
+	env, _ := dashReuseEnv(t)
+	cache := openDashCache(context.Background(), env)
+	m, clock := newTestDashTUI(t, true)
+	note := func(text string) func(*dashSnapshot) {
+		return func(s *dashSnapshot) { s.Notes = append(s.Notes, text) }
+	}
+	m.parts = []*dashPart{{
+		fetch:   func(context.Context) (func(*dashSnapshot), error) { return note("new counts"), nil },
+		pending: note("pending"),
+		failed:  func(*dashSnapshot, error) {},
+	}}
+	cache.store(cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: clock.now().Add(-time.Hour), Notes: []string{"old notes"}}))
+	m.openSaved(cache, env.prefix)
+	m.Init()
+
+	m.Update(dashPartMsg{part: 0, write: note("new counts")})
+	if v := m.View(); strings.Contains(v, "new counts") || !strings.Contains(v, "old notes") {
+		t.Errorf("the saved snapshot was mixed with a new read:\n%s", v)
+	}
+	m.Update(dashResultMsg{seq: m.seq, snap: dashSnapshot{Scope: env.prefix, FetchedAt: clock.now()}})
+	if v := m.View(); !strings.Contains(v, "new counts") || strings.Contains(v, "old notes") {
+		t.Errorf("the first read lost the slow read:\n%s", v)
+	}
+}
+
+func TestDashCache_AnOlderSaveDoesNotReplaceANewerOne(t *testing.T) {
+	env, _ := dashReuseEnv(t)
+	cache := openDashCache(context.Background(), env)
+	now := time.Now()
+	older := cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: now.Add(-time.Minute)})
+	newer := cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: now})
+	cache.store(newer)
+	cache.store(older)
+	if got, ok := cache.load(env.prefix, now); !ok || !got.FetchedAt.Equal(now) {
+		t.Errorf("loaded %+v, %v, want the newer snapshot", got, ok)
+	}
+}

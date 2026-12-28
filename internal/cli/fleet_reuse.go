@@ -37,15 +37,16 @@ type fleetRepoListing struct {
 var fleetRepoListingCache scopedMemo[fleetRepoListing]
 
 // loadFleetRepoListing returns one repository's worktrees and branch metadata.
-// The result is shared between polls: callers must not write to it.
-func loadFleetRepoListing(ctx context.Context, runner *git.ExecRunner, common string, now time.Time) (fleetRepoListing, []byte, error) {
+// The result is shared between polls: callers must not write to it. fresh reads
+// both again, and keeps the answer for the polls that follow.
+func loadFleetRepoListing(ctx context.Context, runner *git.ExecRunner, common string, now time.Time, fresh bool) (fleetRepoListing, []byte, error) {
 	// Stamped before git runs: a ref that moves during the listing leaves the
 	// entry under the older stamp, which the next poll cannot match.
 	stamp := ""
 	if common != "" {
 		stamp = repoListingStamp(common)
 	}
-	if l, ok := fleetRepoListingCache.load(common, stamp); ok && now.Sub(l.at) < fleetResyncInterval {
+	if l, ok := fleetRepoListingCache.load(common, stamp); ok && !fresh && now.Sub(l.at) < fleetResyncInterval {
 		return l, nil, nil
 	}
 	stdout, stderr, err := runner.Run(ctx, "worktree", "list", "--porcelain")
@@ -62,7 +63,9 @@ func loadFleetRepoListing(ctx context.Context, runner *git.ExecRunner, common st
 
 // repoListingStamp fingerprints every file under the common dir that the
 // worktree and branch listings read: HEADs, configs, loose and packed refs,
-// and the admin directory of each linked worktree.
+// and the admin directory of each linked worktree. HEADs and loose refs go in by
+// content: they keep their size when they move, so on a filesystem with coarse
+// timestamps a stat can miss a move.
 func repoListingStamp(common string) string {
 	var b strings.Builder
 	add := func(path string) {
@@ -71,7 +74,14 @@ func repoListingStamp(common string) string {
 		b.WriteString(fileStamp(path))
 		b.WriteByte(0)
 	}
-	for _, name := range []string{"HEAD", "config", "config.worktree", "packed-refs"} {
+	addContent := func(path string) {
+		b.WriteString(path)
+		b.WriteByte(0)
+		b.WriteString(contentStamp(path))
+		b.WriteByte(0)
+	}
+	addContent(filepath.Join(common, "HEAD"))
+	for _, name := range []string{"config", "config.worktree", "packed-refs"} {
 		add(filepath.Join(common, name))
 	}
 	b.WriteString(reftableStamp(common))
@@ -81,7 +91,8 @@ func repoListingStamp(common string) string {
 	worktrees, _ := os.ReadDir(admin)
 	for _, w := range worktrees {
 		dir := filepath.Join(admin, w.Name())
-		for _, name := range []string{"HEAD", "gitdir", "locked", "config.worktree"} {
+		addContent(filepath.Join(dir, "HEAD"))
+		for _, name := range []string{"gitdir", "locked", "config.worktree"} {
 			add(filepath.Join(dir, name))
 		}
 		b.WriteString(reftableStamp(dir))
@@ -105,15 +116,20 @@ func stampRefTree(b *strings.Builder, dir string) {
 			stampRefTree(b, path)
 			continue
 		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
 		b.WriteString(path)
 		b.WriteByte(0)
-		b.WriteString(strconv.FormatInt(fi.ModTime().UnixNano(), 10))
+		b.WriteString(contentStamp(path))
 		b.WriteByte(0)
 	}
+}
+
+// contentStamp is the content of a one-line ref file, or "-" without one.
+func contentStamp(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "-"
+	}
+	return string(raw)
 }
 
 // fleetScanCache keeps the last working-tree scan of each worktree for one
@@ -142,14 +158,17 @@ func newFleetScanCache(ws *fleetWatchSet, interval time.Duration) *fleetScanCach
 
 // fleetPollRound is one poll's view of the cache. A sweep scans every worktree
 // that has no complete watcher; any other round scans only what moved. The nil
-// round reuses nothing.
+// round and a forced round reuse nothing.
 type fleetPollRound struct {
 	cache *fleetScanCache
 	sweep bool
 	force bool
 }
 
-// round opens a poll. force is the manual refresh: it scans everything.
+// fresh reports whether the round must read everything again.
+func (r *fleetPollRound) fresh() bool { return r == nil || r.force }
+
+// round opens a poll. force is the manual refresh: it reads everything.
 func (c *fleetScanCache) round(now time.Time, force bool) *fleetPollRound {
 	if c == nil {
 		return nil

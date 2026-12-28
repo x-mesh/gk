@@ -346,3 +346,51 @@ func TestChangeDiffProfile_RunsOnlyTheDiffsWithOutput(t *testing.T) {
 		}
 	}
 }
+
+// On a filesystem with coarse timestamps, two updates of a ref or of HEAD can
+// share one mtime, and their files always have the same size.
+func TestRepoListingStamp_SeesARefMoveWithinOneTimestamp(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("a.txt", "a")
+	repo.Commit("init")
+	repo.CreateBranch("aa")
+	repo.CreateBranch("bb")
+	repo.Checkout("aa")
+	gitDir := filepath.Join(repo.Dir, ".git")
+	for _, tc := range []struct {
+		name, file string
+		move       func()
+	}{
+		{"branch tip", "refs/heads/aa", func() { repo.RunGit("commit", "-q", "--allow-empty", "-m", "next") }},
+		{"HEAD", "HEAD", func() { repo.Checkout("bb") }},
+	} {
+		tick := time.Now().Add(-time.Hour).Truncate(time.Second)
+		sameTick := func() {
+			if err := os.Chtimes(filepath.Join(gitDir, tc.file), tick, tick); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sameTick()
+		before := repoListingStamp(gitDir)
+		tc.move()
+		sameTick()
+		if repoListingStamp(gitDir) == before {
+			t.Errorf("%s: the stamp did not move", tc.name)
+		}
+	}
+}
+
+func TestFleetReuse_ManualRefreshReadsTheListings(t *testing.T) {
+	f := newReuseFixture(t, true)
+	f.gather(t, f.eventRound())
+	counter := newGitCallCounter(t)
+	f.gather(t, &fleetPollRound{cache: f.cache, sweep: true, force: true})
+	if wt, br := counter.get("worktree list"), counter.get("for-each-ref"); wt != 1 || br != 1 {
+		t.Errorf("manual refresh ran worktree list %d times and for-each-ref %d times, want 1 and 1", wt, br)
+	}
+	counter.reset()
+	f.gather(t, nil)
+	if counter.get("worktree list") != 1 {
+		t.Error("a nil round reused the listings")
+	}
+}

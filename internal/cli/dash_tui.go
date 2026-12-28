@@ -71,7 +71,11 @@ type dashTUI struct {
 	// succeed after one of them and clears only its own limit.
 	slowLimitUntil time.Time
 
-	snap       *dashSnapshot
+	snap *dashSnapshot
+	// saved is on while snap is the snapshot of an earlier run.
+	saved      bool
+	cache      *dashCache
+	memo       *dashMemo // nil when the reads keep no answers
 	lastOK     time.Time
 	err        error
 	limitUntil time.Time
@@ -151,6 +155,29 @@ func (m *dashTUI) schedule(d time.Duration) tea.Cmd {
 	return tea.Tick(at.Sub(m.now()), func(time.Time) tea.Msg { return dashTickMsg{gen: gen} })
 }
 
+// openSaved shows the snapshot of an earlier run until the first read ends.
+func (m *dashTUI) openSaved(cache *dashCache, scope string) {
+	m.cache = cache
+	if snap, ok := cache.load(scope, m.now()); ok {
+		m.snap, m.saved, m.lastOK = snap, true, snap.FetchedAt
+		m.render()
+	}
+}
+
+// save keeps the snapshot for the next start once every block is in it. The
+// slow reads write into the snapshot, so it is encoded here and only the file
+// is written apart.
+func (m *dashTUI) save() tea.Cmd {
+	if m.cache == nil || m.snap == nil || m.saved || m.err != nil || m.inFlight || m.partInFlight() {
+		return nil
+	}
+	cache, entry := m.cache, m.cache.encode(*m.snap)
+	return func() tea.Msg {
+		cache.store(entry)
+		return nil
+	}
+}
+
 func (m *dashTUI) limited() bool { return m.now().Before(m.limitEnd()) }
 
 // limitEnd is the later end of the main read's and the slow reads' rate
@@ -182,12 +209,14 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.apply(&msg.snap)
 			}
 			m.snap, m.lastOK, m.err, m.limitUntil = &msg.snap, m.now(), nil, time.Time{}
+			m.saved = false
 			m.render()
 		}
+		save := m.save()
 		if m.watch && !m.scheduled {
-			return m, m.schedule(m.interval)
+			return m, tea.Batch(m.schedule(m.interval), save)
 		}
-		return m, nil
+		return m, save
 
 	case dashPartMsg:
 		p := m.parts[msg.part]
@@ -201,11 +230,13 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if errors.As(msg.err, &rl) {
 			m.slowLimitUntil = rl.Reset
 		}
-		if m.snap != nil {
+		// A saved snapshot stays as it was saved. The first read applies every
+		// part that has ended by then.
+		if m.snap != nil && !m.saved {
 			p.apply(m.snap)
 			m.render()
 		}
-		return m, nil
+		return m, m.save()
 
 	case dashTickMsg:
 		if msg.gen != m.gen || !m.watch {
@@ -243,6 +274,9 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The result schedules the next tick, so drop the pending one.
 			m.gen++
 			m.scheduled = false
+			if m.memo != nil {
+				m.memo.drop()
+			}
 			return m, tea.Batch(m.startFetch(), m.startParts(true))
 		case "tab":
 			m.jumpSection(1)
@@ -335,10 +369,13 @@ func (m *dashTUI) status() string {
 	case m.err != nil:
 		state = cellRed("⚠ refresh failed: "+m.err.Error()) + cellFaint(" · last success "+dashClockTime(m.lastOK))
 	}
-	if state == "" {
-		return watch
+	if state != "" {
+		watch += "  " + state
 	}
-	return watch + "  " + state
+	if m.saved {
+		watch += cellYellow("  saved " + m.snap.FetchedAt.Local().Format("Jan 2 15:04"))
+	}
+	return watch
 }
 
 func dashClockTime(t time.Time) string {
@@ -362,12 +399,14 @@ func (m *dashTUI) View() string {
 func newDashScreen(ctx context.Context, env dashEnv, interval time.Duration, watch bool) *dashTUI {
 	env.deferSlow = true
 	m := newDashTUI(ctx, func(ctx context.Context) (dashSnapshot, error) { return collectDash(ctx, env) }, interval, watch)
+	m.memo = env.memo
 	m.parts = dashSlowParts(env, func() time.Time { return m.now() })
 	return m
 }
 
 func runDashTUI(ctx context.Context, env dashEnv, interval time.Duration, watch bool) error {
 	m := newDashScreen(ctx, env, interval, watch)
+	m.openSaved(openDashCache(ctx, env), env.prefix)
 	defer m.cancel()
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err

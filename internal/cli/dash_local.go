@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/x-mesh/gk/internal/git"
 	ghapi "github.com/x-mesh/gk/internal/github"
@@ -47,9 +48,21 @@ type dashLocal struct {
 // no fetch, no ref or index change.
 func collectDashLocal(ctx context.Context, runner git.Runner, remote string, bases []string) (dashLocal, error) {
 	loc := dashLocal{Remote: remote}
-	out, _, err := runner.Run(ctx, "for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(upstream:short)", "refs/heads")
+	var out, wtRaw []byte
+	var err, wtErr error
+	var top string
+	var reads sync.WaitGroup
+	reads.Go(func() {
+		out, _, err = runner.Run(ctx, "for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(upstream:short)", "refs/heads")
+	})
+	reads.Go(func() { wtRaw, _, wtErr = runner.Run(ctx, "worktree", "list", "--porcelain") })
+	reads.Go(func() { top = dashToplevel(ctx, runner) })
+	reads.Wait()
 	if err != nil {
 		return loc, fmt.Errorf("list local branches: %w", err)
+	}
+	if wtErr != nil {
+		return loc, fmt.Errorf("list worktrees: %w", wtErr)
 	}
 	byName := map[string]int{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -61,10 +74,6 @@ func collectDashLocal(ctx context.Context, runner git.Runner, remote string, bas
 		loc.Branches = append(loc.Branches, dashLocalBranch{Name: f[0], Tip: f[1], Upstream: f[2]})
 	}
 
-	wtRaw, _, err := runner.Run(ctx, "worktree", "list", "--porcelain")
-	if err != nil {
-		return loc, fmt.Errorf("list worktrees: %w", err)
-	}
 	var entries []dashWorktree
 	for _, e := range parseWorktreePorcelain(string(wtRaw)) {
 		if i, ok := byName[e.Branch]; ok && !e.Detached && !e.Bare {
@@ -76,7 +85,6 @@ func collectDashLocal(ctx context.Context, runner git.Runner, remote string, bas
 		plain[i] = e.entry
 	}
 	statuses := scanWorktreeListStatuses(ctx, plain)
-	top := dashToplevel(ctx, runner)
 	for i, e := range entries {
 		b := &loc.Branches[e.branch]
 		b.Worktree = e.entry.Path
@@ -91,15 +99,29 @@ func collectDashLocal(ctx context.Context, runner git.Runner, remote string, bas
 		}
 	}
 
-	for _, base := range bases {
-		local, remoteRef := "refs/heads/"+base, "refs/remotes/"+remote+"/"+base
+	loc.Behind = dashBaseBehinds(ctx, runner, remote, bases)
+	return loc, nil
+}
+
+// dashBaseBehinds reads how far each base trails <remote>/<base>. A base that
+// lacks one of the two branches is left out.
+func dashBaseBehinds(ctx context.Context, runner git.Runner, remote string, bases []string) []dashBaseBehind {
+	rows := make([]*dashBaseBehind, len(bases))
+	forEach(len(bases), dashForecastWorkers, func(i int) {
+		local, remoteRef := "refs/heads/"+bases[i], "refs/remotes/"+remote+"/"+bases[i]
 		if !refExists(ctx, runner, local) || !refExists(ctx, runner, remoteRef) {
-			continue
+			return
 		}
 		_, behind := countAheadBehind(ctx, runner, local, remoteRef)
-		loc.Behind = append(loc.Behind, dashBaseBehind{Base: base, Behind: behind})
+		rows[i] = &dashBaseBehind{Base: bases[i], Behind: behind}
+	})
+	var out []dashBaseBehind
+	for _, r := range rows {
+		if r != nil {
+			out = append(out, *r)
+		}
 	}
-	return loc, nil
+	return out
 }
 
 type dashWorktree struct {

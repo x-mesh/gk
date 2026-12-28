@@ -114,6 +114,11 @@ type dashForecastUnknown struct {
 	Reason string
 }
 
+const (
+	dashReasonNoHead = "head not found: run gk dash --fetch"
+	dashReasonNoBase = "base not found"
+)
+
 type dashForecastGroup struct {
 	Base          string
 	Total         int
@@ -219,7 +224,7 @@ func forecastGroup(ctx context.Context, r, commitRunner *git.ExecRunner, remote 
 	if !ok {
 		g.Note = fmt.Sprintf("%s/%s not found locally: run gk dash --fetch", remote, g.Base)
 		for _, p := range list {
-			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: "base not found"})
+			g.Unknown = append(g.Unknown, dashForecastUnknown{A: p.Number, Reason: dashReasonNoBase})
 		}
 		return g
 	}
@@ -245,7 +250,7 @@ func forecastGroup(ctx context.Context, r, commitRunner *git.ExecRunner, remote 
 		// A git call cut off by the deadline fails like a missing object, so
 		// the deadline is checked before a failure is read as one.
 		if _, ok := dashRevParse(ctx, r, p.HeadOID+"^{commit}"); !ok || p.HeadOID == "" {
-			outcomes[i].unknown = "head not found: run gk dash --fetch"
+			outcomes[i].unknown = dashReasonNoHead
 			if ctx.Err() != nil {
 				outcomes[i].unknown = "time limit"
 			}

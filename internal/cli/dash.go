@@ -65,12 +65,14 @@ auto-refresh repeats them every 5 minutes.
 
 gk dash only reads: it sends GraphQL queries and runs git merge-tree, and it
 changes no ref, index, or worktree. The one exception is --fetch, which runs
-git fetch and so updates the remote-tracking branches. It needs a token: GH_TOKEN, GITHUB_TOKEN,
+git fetch and so updates the remote-tracking branches. The last result is
+saved in the git dir, for the next start of the screen. It needs a token: GH_TOKEN, GITHUB_TOKEN,
 or 'gh auth login'.
 
 In a terminal, gk dash opens a screen that reads again every --interval;
 press w to turn auto-refresh off or on, r to refresh now. --watch=false
-starts with auto-refresh off. Piped, in agent mode, or with --json it prints
+starts with auto-refresh off. The screen opens with the last result, marked
+"saved" with its time, until GitHub answers. Piped, in agent mode, or with --json it prints
 one snapshot.
 
 The review verdict is GitHub's reviewDecision. When the repository has no
@@ -97,6 +99,7 @@ type dashEnv struct {
 	baseBranch    string // base_branch from the config; "" means the remote's default branch
 	reviewContext string
 	warmCounts    bool
+	memo          *dashMemo // nil reads everything
 	// deferSlow leaves the slow reads (dashSlowParts) to the caller: the
 	// screen starts them apart from the main read and fills their blocks
 	// later.
@@ -133,6 +136,8 @@ func runDash(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	cache := openDashCache(ctx, env)
+	cache.store(cache.encode(snap))
 	if JSONOut() {
 		return emitAgentResult(cmd.OutOrStdout(), snap)
 	}
@@ -157,6 +162,7 @@ func newDashEnv(ctx context.Context, cmd *cobra.Command, args []string) (dashEnv
 		reviewContext: cfg.GitHub.Dash.ReviewContext,
 		warmCounts:    cfg.GitHub.Counts.WarmOnList,
 	}
+	env.memo = newDashMemo(env.runner)
 	if env.remote == "" {
 		env.remote = "origin"
 	}
@@ -189,31 +195,53 @@ func collectDash(ctx context.Context, env dashEnv) (dashSnapshot, error) {
 			}()
 		}
 	}
+	// The local reads that need no GitHub answer run while it is on its way.
+	var local *dashMemoGen
+	var loc dashLocal
+	var locErr error
+	var early sync.WaitGroup
+	if q.Owner != "" && q.Repo != "" {
+		memo := env.memo
+		if memo == nil {
+			memo = newDashMemo(env.runner)
+		}
+		local = memo.open(ctx, time.Now())
+		early.Go(func() { loc, locErr = collectDashLocal(slowCtx, local, env.remote, nil) })
+		// Its result is only kept in local, for the call that has the merged PRs.
+		early.Go(func() { collectDashUnreleased(slowCtx, local, env.remote, env.baseBranch, nil) })
+	}
 	res, err := env.client.Dashboard(ctx, q)
 	if err != nil {
 		stopSlow()
+		early.Wait()
 		slow.Wait()
 		return dashSnapshot{}, fmt.Errorf("gk dash: %w", err)
 	}
+	early.Wait()
 	in := dashInputs{Scope: env.prefix, Now: time.Now(), Res: res, ReviewContext: env.reviewContext}
 	if res.HasRepo {
-		bases := dashBases(res)
-		loc, err := collectDashLocal(ctx, env.runner, env.remote, bases)
-		if err != nil {
-			res.Notes = append(res.Notes, "local state: "+err.Error())
+		if locErr != nil {
+			res.Notes = append(res.Notes, "local state: "+locErr.Error())
 		} else {
 			in.Local = &loc
-			in.Forecast = forecastPRConflicts(ctx, env.runner, env.remote, forecastInputs(res), dashForecastLimit, dashForecastBudget)
-			var notes []string
 			// An unknown release branch is a note of collectDashUnreleased.
-			base, _ := dashReleaseBase(ctx, env.runner, env.remote, env.baseBranch)
-			in.Unreleased, notes = collectDashUnreleased(ctx, env.runner, env.remote, base, res.RepoMerged.Items)
+			base, _ := dashReleaseBase(ctx, local, env.remote, env.baseBranch)
+			var notes []string
+			var commitsErr error
+			var reads sync.WaitGroup
+			reads.Go(func() { loc.Behind = dashBaseBehinds(ctx, local, env.remote, dashBases(res)) })
+			reads.Go(func() { in.Forecast = local.forecastConflicts(ctx, env.remote, forecastInputs(res)) })
+			reads.Go(func() {
+				in.Unreleased, notes = collectDashUnreleased(ctx, local, env.remote, base, res.RepoMerged.Items)
+			})
+			reads.Go(func() {
+				in.Commits, commitsErr = localCommitSeries(ctx, local, env.remote, unreleasedBases(base, res.RepoMerged.Items), dashDayRanges(in.Now, dashActivityDays))
+			})
+			reads.Wait()
 			res.Notes = append(res.Notes, notes...)
-			commits, err := localCommitSeries(ctx, env.runner, env.remote, unreleasedBases(base, res.RepoMerged.Items), dashDayRanges(in.Now, dashActivityDays))
-			if err != nil {
-				res.Notes = append(res.Notes, "commit activity: "+err.Error())
+			if commitsErr != nil {
+				res.Notes = append(res.Notes, "commit activity: "+commitsErr.Error())
 			}
-			in.Commits = commits
 		}
 		if env.warmCounts && res.PRErr == nil {
 			warmGitHubCountFromList(ctx, env.runner, strings.TrimPrefix(env.prefix, "repo:"), true, res.RepoOpen.Total)

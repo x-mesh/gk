@@ -635,8 +635,11 @@ type changeWatchModel struct {
 	// fsGate spaces fs-driven refresh starts; the heartbeat tick is already
 	// spaced by its own timer.
 	fsGate pollGate
-	first  bool
-	err    error
+	// fsDeferred is on while a timer holds an fs event that arrived inside the
+	// gap or during a refresh. Later events join it.
+	fsDeferred bool
+	first      bool
+	err        error
 
 	// showDash swaps the feed region for the full status dashboard (the rich
 	// `gk status` blocks). dashFrame holds the last captured frame.
@@ -710,6 +713,9 @@ type clockTickMsg time.Time
 // when the watcher channel closes (the feed then leans on the heartbeat poll).
 type changeFSMsg struct{}
 type changeFSClosedMsg struct{}
+
+// changeDeferredMsg fires when an fs event that came too early may refresh.
+type changeDeferredMsg struct{}
 
 type changeFrameMsg struct {
 	curr   map[string]fileSig
@@ -893,6 +899,27 @@ func (m *changeWatchModel) refreshCmd() tea.Cmd {
 	}
 }
 
+// refreshOrDefer answers an fs event: now if the gap has passed and no refresh
+// is in flight, otherwise as soon as both hold. The snapshot in flight may have
+// read the tree before the change, so it does not count as the answer.
+func (m *changeWatchModel) refreshOrDefer() tea.Cmd {
+	now := m.nowFn()
+	wait := m.fsGate.wait(now)
+	if m.refreshing {
+		wait = max(wait, fsWatchDebounce)
+	}
+	if wait > 0 {
+		if m.fsDeferred {
+			return nil
+		}
+		m.fsDeferred = true
+		return tea.Tick(wait, func(time.Time) tea.Msg { return changeDeferredMsg{} })
+	}
+	m.fsDeferred = false
+	m.fsGate.start(now)
+	return m.refreshCmd()
+}
+
 // captureStatusFrame renders the rich `gk status` output into a string by
 // temporarily redirecting the command's stdout — the dashboard the [s] toggle
 // shows in place of the feed.
@@ -931,11 +958,16 @@ func (m *changeWatchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.paused {
 			return m, m.waitFSCmd()
 		}
-		if m.fsGate.wait(m.nowFn()) > 0 {
-			return m, m.waitFSCmd()
+		return m, tea.Batch(m.refreshOrDefer(), m.waitFSCmd())
+	case changeDeferredMsg:
+		if !m.fsDeferred {
+			return m, nil // a later event already refreshed
 		}
-		m.fsGate.start(m.nowFn())
-		return m, tea.Batch(m.refreshCmd(), m.waitFSCmd())
+		m.fsDeferred = false
+		if m.paused {
+			return m, nil
+		}
+		return m, m.refreshOrDefer()
 	case changeFSClosedMsg:
 		// Watcher died — drop to heartbeat polling at the user's interval.
 		m.fs = nil

@@ -888,3 +888,38 @@ func TestComputeForkPoints_FallbackAnchorIsNotMemoised(t *testing.T) {
 		t.Errorf("the trunk answer was memoised as %q under the scope naming parent", r.anchor)
 	}
 }
+
+// An event that lands inside the gap, or while a refresh is in flight, is
+// delayed and never dropped: the next timed refresh is a heartbeat away.
+func TestChangeWatchModel_FSEventInsideGapIsDeferred(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	for _, tc := range []struct {
+		name  string
+		setup func(*changeWatchModel, time.Time)
+	}{
+		{"inside the gap", func(m *changeWatchModel, now time.Time) { m.fsGate.start(now) }},
+		{"refresh in flight", func(m *changeWatchModel, _ time.Time) { m.refreshing = true }},
+	} {
+		now := time.Now()
+		m := newChangeWatchModel(cmd, 20*time.Millisecond)
+		m.runner = &git.ExecRunner{Dir: repo.Dir}
+		m.now = func() time.Time { return now }
+		tc.setup(m, now)
+
+		_, wake := m.Update(changeFSMsg{})
+		if wake == nil {
+			t.Fatalf("%s: the event was dropped", tc.name)
+		}
+		if _, again := m.Update(changeFSMsg{}); again != nil {
+			t.Errorf("%s: a second event armed a second timer", tc.name)
+		}
+		msg := wake()
+		now = now.Add(time.Second)
+		m.refreshing = false
+		if _, refresh := m.Update(msg); refresh == nil || !m.refreshing {
+			t.Errorf("%s: the deferred event did not refresh", tc.name)
+		}
+	}
+}

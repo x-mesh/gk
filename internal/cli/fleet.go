@@ -281,7 +281,7 @@ func gatherFleet(ctx context.Context, runner *git.ExecRunner, withStats bool, ro
 func gatherFleetRepo(ctx context.Context, runner *git.ExecRunner, label, root, current string, sem chan struct{}, withStats bool, round *fleetPollRound) ([]fleetEntryJSON, error) {
 	now := time.Now()
 	_, common, hasCommon := repoRootAndCommonDir(ctx, root)
-	listing, stderr, err := loadFleetRepoListing(ctx, runner, common, now)
+	listing, stderr, err := loadFleetRepoListing(ctx, runner, common, now, round.fresh())
 	if err != nil {
 		return nil, fmt.Errorf("fleet: worktree list: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}

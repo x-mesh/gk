@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.172.1] - 2026-12-29
+
 ### Changed
 
 - `gk watch` runs git only for the worktrees that changed. Before, each refresh read the branch and worktree lists of every repository and ran `git status` in every worktree. On a folder with 18 worktrees, a refresh with no change took 154 ms and 47 git processes, and takes 2.5 ms and no git process now. A refresh that scans every worktree took 156 ms and takes 89 ms. A worktree without a file watcher is scanned on the 12s heartbeat, or on `--interval` when that is longer, and no longer on the event of another worktree. A change that a watcher misses can take about a minute to show, and before it took 12 s. `r` reads everything again.

@@ -356,6 +356,7 @@ func TestRepoListingStamp_SeesARefMoveWithinOneTimestamp(t *testing.T) {
 	repo.CreateBranch("aa")
 	repo.CreateBranch("bb")
 	repo.Checkout("aa")
+	repo.RunGit("config", "gk.test", "a")
 	gitDir := filepath.Join(repo.Dir, ".git")
 	for _, tc := range []struct {
 		name, file string
@@ -363,12 +364,20 @@ func TestRepoListingStamp_SeesARefMoveWithinOneTimestamp(t *testing.T) {
 	}{
 		{"branch tip", "refs/heads/aa", func() { repo.RunGit("commit", "-q", "--allow-empty", "-m", "next") }},
 		{"HEAD", "HEAD", func() { repo.Checkout("bb") }},
+		{"config", "config", func() { repo.RunGit("config", "gk.test", "b") }},
+		{"packed branch tip", "packed-refs", func() {
+			repo.RunGit("commit", "-q", "--allow-empty", "-m", "packed")
+			repo.RunGit("pack-refs", "--all", "--prune")
+		}},
 	} {
 		tick := time.Now().Add(-time.Hour).Truncate(time.Second)
 		sameTick := func() {
 			if err := os.Chtimes(filepath.Join(gitDir, tc.file), tick, tick); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if tc.file == "packed-refs" {
+			repo.RunGit("pack-refs", "--all", "--prune")
 		}
 		sameTick()
 		before := repoListingStamp(gitDir)

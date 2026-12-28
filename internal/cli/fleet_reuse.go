@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -63,39 +64,28 @@ func loadFleetRepoListing(ctx context.Context, runner *git.ExecRunner, common st
 
 // repoListingStamp fingerprints every file under the common dir that the
 // worktree and branch listings read: HEADs, configs, loose and packed refs,
-// and the admin directory of each linked worktree. HEADs and loose refs go in by
-// content: they keep their size when they move, so on a filesystem with coarse
-// timestamps a stat can miss a move.
+// and the admin directory of each linked worktree. They go in by content: most
+// keep their size when a ref moves, so on a filesystem with coarse timestamps a
+// stat can miss a move.
 func repoListingStamp(common string) string {
 	var b strings.Builder
 	add := func(path string) {
 		b.WriteString(path)
 		b.WriteByte(0)
-		b.WriteString(fileStamp(path))
-		b.WriteByte(0)
-	}
-	addContent := func(path string) {
-		b.WriteString(path)
-		b.WriteByte(0)
 		b.WriteString(contentStamp(path))
 		b.WriteByte(0)
 	}
-	addContent(filepath.Join(common, "HEAD"))
-	for _, name := range []string{"config", "config.worktree", "packed-refs"} {
+	for _, name := range []string{"HEAD", "config", "config.worktree", "packed-refs", "reftable/tables.list"} {
 		add(filepath.Join(common, name))
 	}
-	b.WriteString(reftableStamp(common))
-	b.WriteByte(0)
 
 	admin := filepath.Join(common, "worktrees")
 	worktrees, _ := os.ReadDir(admin)
 	for _, w := range worktrees {
 		dir := filepath.Join(admin, w.Name())
-		addContent(filepath.Join(dir, "HEAD"))
-		for _, name := range []string{"gitdir", "locked", "config.worktree"} {
+		for _, name := range []string{"HEAD", "gitdir", "locked", "config.worktree", "reftable/tables.list"} {
 			add(filepath.Join(dir, name))
 		}
-		b.WriteString(reftableStamp(dir))
 		// A worktree directory deleted by hand turns prunable with nothing
 		// under the common dir moving.
 		if target, err := os.ReadFile(filepath.Join(dir, "gitdir")); err == nil {
@@ -123,11 +113,16 @@ func stampRefTree(b *strings.Builder, dir string) {
 	}
 }
 
-// contentStamp is the content of a one-line ref file, or "-" without one.
+// contentStamp is the content of a file, as a hash when it is longer than a ref,
+// or "-" without a file.
 func contentStamp(path string) string {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "-"
+	}
+	if len(raw) > 256 {
+		sum := sha256.Sum256(raw)
+		return string(sum[:])
 	}
 	return string(raw)
 }

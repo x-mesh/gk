@@ -59,6 +59,13 @@ func (m *dashMemo) open(ctx context.Context, now time.Time) *dashMemoGen {
 	return m.gen
 }
 
+// drop makes the next read ask git for everything. It is the manual refresh.
+func (m *dashMemo) drop() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gen = nil
+}
+
 // dashRepoStamp fingerprints the files that decide the answers. It is empty
 // outside a repository.
 func dashRepoStamp(ctx context.Context, dir string) string {
@@ -72,7 +79,9 @@ func dashRepoStamp(ctx context.Context, dir string) string {
 	var b strings.Builder
 	b.WriteString(repoListingStamp(common))
 	stampRefTree(&b, filepath.Join(common, "refs", "tags"))
-	for _, p := range []string{filepath.Join(gitDir, "HEAD"), filepath.Join(gitDir, "FETCH_HEAD"), filepath.Join(common, "FETCH_HEAD"), filepath.Join(common, "shallow")} {
+	b.WriteString(contentStamp(filepath.Join(gitDir, "HEAD")))
+	b.WriteByte(0)
+	for _, p := range []string{filepath.Join(gitDir, "FETCH_HEAD"), filepath.Join(common, "FETCH_HEAD"), filepath.Join(common, "shallow")} {
 		b.WriteString(fileStamp(p))
 		b.WriteByte(0)
 	}

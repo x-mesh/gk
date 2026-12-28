@@ -75,6 +75,7 @@ type dashTUI struct {
 	// saved is on while snap is the snapshot of an earlier run.
 	saved      bool
 	cache      *dashCache
+	memo       *dashMemo // nil when the reads keep no answers
 	lastOK     time.Time
 	err        error
 	limitUntil time.Time
@@ -271,6 +272,9 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The result schedules the next tick, so drop the pending one.
 			m.gen++
 			m.scheduled = false
+			if m.memo != nil {
+				m.memo.drop()
+			}
 			return m, tea.Batch(m.startFetch(), m.startParts(true))
 		case "tab":
 			m.jumpSection(1)
@@ -393,6 +397,7 @@ func (m *dashTUI) View() string {
 func newDashScreen(ctx context.Context, env dashEnv, interval time.Duration, watch bool) *dashTUI {
 	env.deferSlow = true
 	m := newDashTUI(ctx, func(ctx context.Context) (dashSnapshot, error) { return collectDash(ctx, env) }, interval, watch)
+	m.memo = env.memo
 	m.parts = dashSlowParts(env, func() time.Time { return m.now() })
 	return m
 }

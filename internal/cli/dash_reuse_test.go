@@ -199,3 +199,31 @@ func TestDashTUI_OpensWithTheSavedSnapshot(t *testing.T) {
 		t.Errorf("the new snapshot was not saved: %+v, %v", got, ok)
 	}
 }
+
+func TestDashTUI_ManualRefreshDropsTheReusedAnswers(t *testing.T) {
+	resetForecastMemo()
+	env, _ := dashReuseEnv(t)
+	m := newDashScreen(context.Background(), env, time.Minute, true)
+	t.Cleanup(m.cancel)
+	read := func() {
+		t.Helper()
+		snap, err := m.fetch(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Update(dashResultMsg{seq: m.seq, snap: snap})
+	}
+	m.Init()
+	read()
+	counter := newGitCallCounter(t)
+	m.Update(dashTickMsg{gen: m.gen})
+	read()
+	if n := counter.get("for-each-ref"); n != 0 {
+		t.Fatalf("an auto-refresh listed the branches %d times, want 0", n)
+	}
+	m.Update(key("r"))
+	read()
+	if n := counter.get("for-each-ref"); n != 1 {
+		t.Errorf("r listed the branches %d times, want 1", n)
+	}
+}

@@ -160,7 +160,8 @@ type DashItemsResult struct {
 // reads them directly and not through the search index, so the answer is
 // current when a search still returns the state from before. Each pull request
 // carries ReviewRequested and TeamReview, and each issue State and Assigned,
-// which the dashboard searches do not read. An ID that GitHub cannot resolve is left out.
+// which the dashboard searches do not read. An ID that GitHub cannot resolve is
+// left out, and so is a node with an error in one of its fields.
 func (c *Client) DashItems(ctx context.Context, ids []string, reviewContext string) (*DashItemsResult, error) {
 	if c.Token == "" {
 		return nil, ErrNoToken
@@ -187,15 +188,30 @@ func (c *Client) DashItems(ctx context.Context, ids []string, reviewContext stri
 		} `json:"viewer"`
 	}
 	// A node that is gone, or that the token cannot read, is null with an
-	// error of its own: that is not a note for the screen.
+	// error of its own: that is not a note for the screen. An error below a
+	// node is one: the node lacks a field, and would read as a pull request
+	// with no review requests or no checks.
+	partial := map[int]bool{}
 	notes, err := c.graphqlSkip(ctx, "items", query, vars, &data, func(e graphqlError) bool {
-		return len(e.Path) > 0 && e.Path[0] == "nodes"
+		if len(e.Path) < 2 || e.Path[0] != "nodes" {
+			return false
+		}
+		if len(e.Path) == 2 {
+			return true
+		}
+		if i, ok := e.Path[1].(float64); ok {
+			partial[int(i)] = true
+		}
+		return false
 	})
 	if err != nil {
 		return nil, err
 	}
 	res := &DashItemsResult{Viewer: data.Viewer.Login, Notes: notes}
-	for _, raw := range data.Nodes {
+	for i, raw := range data.Nodes {
+		if partial[i] {
+			continue
+		}
 		var kind struct {
 			Typename string `json:"__typename"`
 		}

@@ -186,9 +186,11 @@ func TestApplyDashItems_Issues(t *testing.T) {
 	if res, known = apply(true, liveIssue(13, "you", "you")); known || len(res.Assigned.Items) != 1 || len(res.Authored.Items) != 0 || len(res.Mentioned.Items) != 1 {
 		t.Errorf("an issue of others: known=%v res=%+v", known, res)
 	}
+	// The same holds for an issue that the search did list as mentioned: the
+	// change may be the end of the mention. The row stays until the full read.
 	mentioned := liveIssue(11, "you")
 	mentioned.Title = "edited"
-	if res, known = apply(true, mentioned); !known || res.Mentioned.Items[0].Title != "edited" {
+	if res, known = apply(true, mentioned); known || res.Mentioned.Items[0].Title != "edited" {
 		t.Errorf("a mentioned issue: known=%v title=%q", known, res.Mentioned.Items[0].Title)
 	}
 	unassigned := liveIssue(10, "you")
@@ -780,6 +782,32 @@ func TestDashLive_ShowsTheItemsOfAProbeThatFailedInPart(t *testing.T) {
 	m.Update(dashProbeMsg{items: &ghapi.DashItemsResult{Viewer: "me", PRs: []ghapi.DashPR{edited}}, at: clock.t, err: errors.New("checks: 403")})
 	if got := m.snap.PRs.Items[0].Title; got != "edited" || m.probeFails != 1 {
 		t.Errorf("title %q after %d failed probes, want the edited one and 1", got, m.probeFails)
+	}
+}
+
+// A change of an issue in the mentioned list may be the end of the mention,
+// which only the search knows: the full read comes forward and does not wait
+// for the live interval.
+func TestDashLive_MentionedIssueChangeBringsTheFullReadForward(t *testing.T) {
+	m, clock := newTestDashTUI(t, true)
+	m.interval, m.live, m.probeEvery = 15*time.Second, &dashLive{}, time.Second
+	m.Init()
+	res := &ghapi.DashResult{Viewer: "me", Mentioned: ghapi.DashIssueList{Total: 1, Items: []ghapi.DashIssue{liveIssue(11, "you")}}}
+	in := dashInputs{Scope: "org:o", Now: clock.now(), Res: res}
+	m.Update(dashResultMsg{seq: m.seq, snap: buildDashSnapshot(in), in: &in})
+	if !m.nextAt.Equal(clock.now().Add(dashLiveInterval)) {
+		t.Fatalf("next full read in %v, want one live interval", m.nextAt.Sub(clock.now()))
+	}
+
+	clock.advance(20 * time.Second)
+	edited := liveIssue(11, "you")
+	edited.Title, edited.UpdatedAt = "edited", clock.now()
+	m.Update(dashProbeMsg{items: &ghapi.DashItemsResult{Viewer: "me", Issues: []ghapi.DashIssue{edited}}, at: clock.now()})
+	if got := m.in.Res.Mentioned.Items[0].Title; got != "edited" {
+		t.Errorf("title = %q, want the one that the probe read", got)
+	}
+	if !m.nextAt.Equal(clock.now().Add(dashReconcileDelay)) {
+		t.Errorf("next full read in %v, want dashReconcileDelay", m.nextAt.Sub(clock.now()))
 	}
 }
 

@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +19,9 @@ import (
 func TestIssueFeed_PollIsConditional(t *testing.T) {
 	var status int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/orgs/o/issues" || r.URL.Query().Get("filter") != "all" || r.URL.Query().Get("state") != "all" || r.URL.Query().Get("sort") != "updated" {
+		// The newest changes come first, so that one page holds them.
+		want := url.Values{"filter": {"all"}, "state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"50"}}
+		if r.URL.Path != "/orgs/o/issues" || !reflect.DeepEqual(r.URL.Query(), want) {
 			t.Errorf("request = %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
 		switch {
@@ -156,48 +161,64 @@ func TestChecksChanged(t *testing.T) {
 }
 
 func TestDashItems(t *testing.T) {
+	pr := dashPRNodeJSON(78, "fix/a")
+	pr["__typename"], pr["id"] = "PullRequest", "PR_78"
+	pr["reviewRequests"] = map[string]any{"totalCount": 3, "nodes": []any{
+		map[string]any{"requestedReviewer": map[string]any{"__typename": "User", "login": "me"}},
+		map[string]any{"requestedReviewer": map[string]any{"__typename": "Team"}},
+		map[string]any{"requestedReviewer": nil},
+	}}
+	issue := dashIssueNodeJSON(70)
+	issue["__typename"], issue["issueState"] = "Issue", "CLOSED"
+	issue["assigned"] = map[string]any{"nodes": []any{map[string]any{"login": "me"}, map[string]any{"login": "you"}}}
+	// GitHub could not read the review requests of this one: the rest of the
+	// node is there, with an error for the field.
+	partial := dashPRNodeJSON(79, "fix/b")
+	partial["__typename"], partial["id"], partial["reviewRequests"] = "PullRequest", "PR_79", nil
+	nodes := map[string]map[string]any{"PR_78": pr, "I_70": issue, "PR_79": partial}
+
 	var got dashReq
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &got)
-		pr := dashPRNodeJSON(78, "fix/a")
-		pr["__typename"], pr["id"] = "PullRequest", "PR_78"
-		pr["reviewRequests"] = map[string]any{"totalCount": 3, "nodes": []any{
-			map[string]any{"requestedReviewer": map[string]any{"__typename": "User", "login": "me"}},
-			map[string]any{"requestedReviewer": map[string]any{"__typename": "Team"}},
-			map[string]any{"requestedReviewer": nil},
-		}}
-		issue := dashIssueNodeJSON(70)
-		issue["__typename"], issue["issueState"] = "Issue", "CLOSED"
-		issue["assigned"] = map[string]any{"nodes": []any{map[string]any{"login": "me"}, map[string]any{"login": "you"}}}
-		writeJSON(t, w, map[string]any{
-			"data": map[string]any{
-				"nodes":  []any{pr, nil, issue},
-				"viewer": map[string]any{"login": "me"},
-			},
-			// The node that is gone comes back as null with its own error.
-			"errors": []any{map[string]any{"type": "NOT_FOUND", "path": []any{"nodes", 1}, "message": "Could not resolve to a node"}},
-		})
+		// The answer has one node for each ID, in the order of the request.
+		ids, _ := got.Variables["ids"].([]any)
+		out, errs := []any{}, []any{}
+		for i, id := range ids {
+			n, ok := nodes[fmt.Sprint(id)]
+			switch {
+			case !ok:
+				// The node that is gone comes back as null with its own error.
+				out = append(out, nil)
+				errs = append(errs, map[string]any{"type": "NOT_FOUND", "path": []any{"nodes", i}, "message": "Could not resolve to a node"})
+			case n["id"] == "PR_79":
+				out = append(out, n)
+				errs = append(errs, map[string]any{"type": "SERVICE_UNAVAILABLE", "path": []any{"nodes", i, "reviewRequests"}, "message": "review requests are not available"})
+			default:
+				out = append(out, n)
+			}
+		}
+		writeJSON(t, w, map[string]any{"data": map[string]any{"nodes": out, "viewer": map[string]any{"login": "me"}}, "errors": errs})
 	}))
 	defer srv.Close()
 	c := &Client{APIBase: srv.URL, Token: "tok"}
 
-	res, err := c.DashItems(context.Background(), []string{"PR_78", "GONE", "I_70"}, "reviewer")
+	res, err := c.DashItems(context.Background(), []string{"I_70", "GONE", "PR_78"}, "reviewer")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(got.Query, "nodes(ids: $ids)") || !strings.Contains(got.Query, "context(name: $rc)") || got.Variables["rc"] != "reviewer" {
 		t.Errorf("query = %s\nvariables = %v", got.Query, got.Variables)
 	}
-	if ids, _ := got.Variables["ids"].([]any); len(ids) != 3 {
-		t.Errorf("ids = %v", got.Variables["ids"])
+	if ids := got.Variables["ids"]; !reflect.DeepEqual(ids, []any{"I_70", "GONE", "PR_78"}) {
+		t.Errorf("ids = %v", ids)
 	}
 	if len(res.PRs) != 1 || len(res.Issues) != 1 || len(res.Notes) != 0 {
 		t.Fatalf("res = %+v", res)
 	}
-	pr := res.PRs[0]
-	if pr.NodeID != "PR_78" || pr.Number != 78 || pr.Rollup != "SUCCESS" || len(pr.Checks) != 2 || len(pr.ReviewRequested) != 1 || pr.ReviewRequested[0] != "me" || !pr.TeamReview {
-		t.Errorf("pr = %+v", pr)
+	p := res.PRs[0]
+	if p.NodeID != "PR_78" || p.Number != 78 || p.Rollup != "SUCCESS" || len(p.Checks) != 2 || len(p.ReviewRequested) != 1 || p.ReviewRequested[0] != "me" || !p.TeamReview {
+		t.Errorf("pr = %+v", p)
 	}
 	is := res.Issues[0]
 	if is.Number != 70 || is.State != "CLOSED" || len(is.Assigned) != 2 || is.Assigned[0] != "me" || len(is.LinkedPRs) != 1 {
@@ -205,6 +226,16 @@ func TestDashItems(t *testing.T) {
 	}
 	if res.Viewer != "me" {
 		t.Errorf("viewer = %q", res.Viewer)
+	}
+
+	// A node that came with an error in one of its fields is not whole: it is
+	// left out like one that is gone, and the error is a note.
+	res, err = c.DashItems(context.Background(), []string{"PR_79", "PR_78"}, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.PRs) != 1 || res.PRs[0].NodeID != "PR_78" || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "review requests are not available") {
+		t.Errorf("with a node that is not whole: PRs %+v, notes %q", res.PRs, res.Notes)
 	}
 
 	if _, err := c.DashItems(context.Background(), []string{"PR_78"}, ""); err != nil {

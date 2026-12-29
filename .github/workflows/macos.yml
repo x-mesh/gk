@@ -1,0 +1,24 @@
+name: macos
+# Apart from ci.yml because GitHub sometimes has no macOS arm64 runner for 15
+# minutes and cancels the job before a step runs. continue-on-error did not
+# cover that, and it hid real test failures.
+#
+# Not on pull requests: a PR waited about 5 minutes for a runner and 9-10
+# minutes more for the tests, against 3.5 on ubuntu.
+on:
+  push:
+    branches: [main, develop]
+# As in ci.yml, a newer push waits for the run ahead.
+concurrency:
+  group: macos-${{ github.ref }}
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          # Must satisfy the `go 1.25.0` directive in go.mod.
+          go-version: '1.25'
+      - run: go build ./...
+      - run: go test ./... -race -cover

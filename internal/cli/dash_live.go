@@ -39,8 +39,8 @@ const (
 	dashProbeTimeout = 10 * time.Second
 	// The direct reads have a budget, so that an org with a change every
 	// second does not use up the token: dashDirectBurst reads at once, and one
-	// more every dashDirectEvery, which is 360 points an hour. A change past
-	// the budget waits for the full read.
+	// more every dashDirectEvery, which is at most 370 points in an hour. A
+	// change past the budget waits for the full read.
 	dashDirectBurst = 10
 	dashDirectEvery = 10 * time.Second
 	// dashProbeFailLimit is the failed probes in a row after which the full
@@ -418,9 +418,9 @@ func applyDashPR(res *ghapi.DashResult, pr ghapi.DashPR, viewer string, replace 
 
 // applyDashIssue puts is in the lists of an org scope: assigned and authored by
 // what the issue says, and mentioned only when the search listed it there. It
-// returns false when the issue is open and not in the mentioned list: it may
-// have a mention that only the search finds. It also returns false, and adds
-// no row, when the issue belongs in a list that holds one page of more.
+// returns false for an open issue: the change may have added a mention of the
+// user or removed one, and only the search finds that. It adds no row to a
+// list that holds one page of more.
 func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, replace bool) bool {
 	same := func(o ghapi.DashIssue) bool { return o.Repo == is.Repo && o.Number == is.Number }
 	lists := []*ghapi.DashIssueList{&res.Assigned, &res.Mentioned, &res.Authored}
@@ -432,7 +432,6 @@ func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, re
 		}
 	}
 	open := is.State == "OPEN"
-	known := !open
 	for _, b := range []struct {
 		list *ghapi.DashIssueList
 		// member is whether the issue belongs in the list. sure is false for
@@ -449,16 +448,13 @@ func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, re
 			if replace {
 				b.list.Items[i] = is
 			}
-			known = known || !b.sure
 		case i >= 0:
 			b.list.Items = slices.Delete(b.list.Items, i, i+1)
 			b.list.Total = max(b.list.Total-1, len(b.list.Items))
-		case b.member && b.sure && b.list.Total > len(b.list.Items):
-			known = false
-		case b.member && b.sure:
+		case b.member && b.sure && b.list.Total <= len(b.list.Items):
 			b.list.Total++
 			b.list.Items = slices.Insert(b.list.Items, 0, is)
 		}
 	}
-	return known
+	return !open
 }

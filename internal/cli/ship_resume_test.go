@@ -179,7 +179,7 @@ func TestShipResume_BlocksAnotherRelease(t *testing.T) {
 		}
 	}
 	f.repo.RunGit("checkout", "-q", "main")
-	if _, err := f.ship(shipFlags{}); err == nil || !strings.Contains(err.Error(), "develop") {
+	if _, err := f.ship(shipFlags{}); err == nil || !strings.Contains(err.Error(), "it is on branch develop, and the current branch is main") {
 		t.Errorf("other branch: err = %v", err)
 	}
 	if f.remoteRef("refs/tags/v0.1.1") != "" {

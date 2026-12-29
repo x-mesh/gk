@@ -80,12 +80,17 @@ type dashTUI struct {
 	probing    bool
 	probeFails int   // failed probes in a row
 	probeErr   error // of the last probe
-	// probeLimitUntil is the rate limit a probe hit, kept apart from
-	// limitUntil for the reason slowLimitUntil is.
+	// probeLimitUntil is the rate limit that a direct read of the probe hit:
+	// it is the limit of the full read too. It is kept apart from limitUntil
+	// for the reason slowLimitUntil is.
 	probeLimitUntil time.Time
-	in              *dashInputs  // of the snapshot on the screen; nil when it cannot be rebuilt
-	recent          []dashRecent // direct reads that a full read may not show yet
-	refetch         bool         // a change needs a full read after the one in flight
+	// probePausedUntil is the rate limit that the conditional requests of the
+	// probe hit. Only the probe waits for it: the full read uses another
+	// limit, and goes on at its plain interval.
+	probePausedUntil time.Time
+	in               *dashInputs  // of the snapshot on the screen; nil when it cannot be rebuilt
+	recent           []dashRecent // direct reads that a full read may not show yet
+	refetch          bool         // a change needs a full read after the one in flight
 
 	// The slow reads run apart from the main read, so the screen shows the
 	// PRs and issues first and fills each block when its read ends.
@@ -268,7 +273,7 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		next := tea.Tick(m.probeEvery, func(time.Time) tea.Msg { return dashProbeTickMsg{gen: msg.gen} })
-		if m.probing || m.limited() {
+		if m.probing || m.limited() || m.probePaused() {
 			return m, next
 		}
 		return m, tea.Batch(next, m.startProbe())
@@ -437,6 +442,8 @@ func (m *dashTUI) status() string {
 		state = cellYellow("⏸ rate limited · retry at " + m.limitEnd().Local().Format("15:04:05"))
 	case m.err != nil:
 		state = cellRed("⚠ refresh failed: "+m.err.Error()) + cellFaint(" · last success "+dashClockTime(m.lastOK))
+	case m.watch && m.live != nil && m.probePaused():
+		state = cellYellow("⏸ live paused · rate limited until " + m.probePausedUntil.Local().Format("15:04:05"))
 	case m.watch && m.live != nil && m.probeErr != nil:
 		state = cellYellow("⚠ live check failed: " + m.probeErr.Error())
 	}
@@ -510,13 +517,17 @@ func (m *dashTUI) goLive(env dashEnv, every time.Duration) {
 
 // liveWorks says that the probe shows the changes now.
 func (m *dashTUI) liveWorks() bool {
-	return m.live != nil && m.probeFails < dashProbeFailLimit
+	return m.live != nil && m.probeFails < dashProbeFailLimit && !m.probePaused()
 }
+
+// probePaused says that GitHub rate-limited the probe's own requests and the
+// reset has not come.
+func (m *dashTUI) probePaused() bool { return m.now().Before(m.probePausedUntil) }
 
 // fullInterval is the period of the full read: the plain interval, or the
 // longer live one while the probe shows the changes in between.
 func (m *dashTUI) fullInterval() time.Duration {
-	if m.intervalSet || m.live == nil || m.probeFails >= dashProbeFailLimit || !m.headsCovered() {
+	if m.intervalSet || !m.liveWorks() || !m.headsCovered() {
 		return m.interval
 	}
 	return max(m.interval, dashLiveInterval)
@@ -553,7 +564,7 @@ func (m *dashTUI) startProbes() tea.Cmd {
 	m.probeGen++
 	gen := m.probeGen
 	tick := tea.Tick(m.probeEvery, func(time.Time) tea.Msg { return dashProbeTickMsg{gen: gen} })
-	if m.probing || m.limited() {
+	if m.probing || m.limited() || m.probePaused() {
 		return tick
 	}
 	return tea.Batch(tick, m.startProbe())
@@ -587,13 +598,14 @@ func (m *dashTUI) probed(msg dashProbeMsg) tea.Cmd {
 		// Not an org after all, or no access: the plain auto-refresh stays.
 		m.live, m.probeErr = nil, nil
 		cmds = append(cmds, m.fullWithin(m.interval))
-	case errors.As(msg.err, &rl):
-		m.probeLimitUntil = rl.Reset
+	case errors.As(msg.err, &rl) && msg.slow:
 		// Ask half as often from now on: the limit is GitHub's answer to the
 		// pace of the probe's requests.
-		if msg.slow {
-			m.probeEvery = min(m.probeEvery*2, dashProbeMax)
-		}
+		m.probePausedUntil = rl.Reset
+		m.probeEvery = min(m.probeEvery*2, dashProbeMax)
+		cmds = append(cmds, m.fullWithin(0))
+	case errors.As(msg.err, &rl):
+		m.probeLimitUntil = rl.Reset
 	default:
 		m.probeFails++
 		if m.probeFails == dashProbeFailLimit {

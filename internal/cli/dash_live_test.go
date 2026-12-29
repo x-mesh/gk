@@ -997,21 +997,20 @@ func TestDashLive_ProbeFailures(t *testing.T) {
 		t.Errorf("after a good probe: %d failures, status %q", m.probeFails, m.status())
 	}
 
-	// A rate limit stops the probe and the full read until its reset. When
-	// GitHub limits the probe's own requests, the probe then asks half as
-	// often; a limit of the direct read is not about the pace of the probe.
+	// GitHub limits the probe's own requests: the probe waits for the reset
+	// and then asks half as often. The full read uses another limit, and goes
+	// on at its plain interval.
 	reset := clock.now().Add(time.Minute)
-	m.Update(dashProbeMsg{err: &ghapi.RateLimitError{Status: "403", Reset: reset}})
-	if !m.limited() || m.probeEvery != time.Second {
-		t.Fatalf("a limited direct read: limited %v, probe every %s", m.limited(), m.probeEvery)
-	}
 	m.Update(dashProbeMsg{err: &ghapi.RateLimitError{Status: "429", Reset: reset}, slow: true})
-	if !m.limited() || m.probeEvery != 2*time.Second {
-		t.Fatalf("rate limited: limited %v, probe every %s", m.limited(), m.probeEvery)
+	if m.limited() || m.probeEvery != 2*time.Second || m.fullInterval() != 15*time.Second || !m.nextAt.Equal(clock.now().Add(15*time.Second)) {
+		t.Fatalf("a limited probe: limited %v, probe every %s, full read every %s, next in %v", m.limited(), m.probeEvery, m.fullInterval(), m.nextAt.Sub(clock.now()))
+	}
+	if st := m.status(); !strings.Contains(st, "auto-refresh on") || !strings.Contains(st, "live paused · rate limited until") {
+		t.Errorf("status = %q", st)
 	}
 	m.Update(dashProbeTickMsg{gen: m.probeGen})
 	if m.probing {
-		t.Error("a probe started during the rate limit")
+		t.Error("a probe started during its rate limit")
 	}
 	for range 6 {
 		m.Update(dashProbeMsg{err: &ghapi.RateLimitError{Status: "429", Reset: reset}, slow: true})
@@ -1020,9 +1019,30 @@ func TestDashLive_ProbeFailures(t *testing.T) {
 		t.Errorf("probe every %s, want the cap %s", m.probeEvery, dashProbeMax)
 	}
 	clock.advance(time.Minute)
+	if m.fullInterval() != dashLiveInterval {
+		t.Errorf("after the reset the full read is every %s, want the live interval", m.fullInterval())
+	}
 	m.Update(dashProbeTickMsg{gen: m.probeGen})
 	if !m.probing {
-		t.Error("no probe started after the reset")
+		t.Fatal("no probe started after the reset")
+	}
+
+	// A limit of the direct read is the limit of the full read too: both wait,
+	// and the pace of the probe stays.
+	every := m.probeEvery
+	reset = clock.now().Add(time.Minute)
+	m.Update(dashProbeMsg{err: &ghapi.RateLimitError{Status: "403", Reset: reset}})
+	if !m.limited() || m.probeEvery != every {
+		t.Fatalf("a limited direct read: limited %v, probe every %s", m.limited(), m.probeEvery)
+	}
+	m.Update(dashProbeTickMsg{gen: m.probeGen})
+	if m.probing {
+		t.Error("a probe started during the rate limit of the direct read")
+	}
+	clock.advance(time.Minute)
+	m.Update(dashProbeTickMsg{gen: m.probeGen})
+	if !m.probing {
+		t.Fatal("no probe started after the reset of the direct read")
 	}
 
 	// An account has no feed: the plain auto-refresh stays, with no warning.

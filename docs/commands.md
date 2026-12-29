@@ -4873,13 +4873,13 @@ One screen sends at most about 120 of these requests in a minute.
 
 When something changed, the screen reads those PRs and issues directly, and does not wait for the search. One such read costs 1 GraphQL point.
 The screen makes at most 10 of these reads at once, and then one more every 10 s, which is at most 360 points for each hour. A change past that shows with the next full read.
-A list that shows 20 of more items gets no new row from these reads. The row shows with the next full read.
+A list that has more items than the 20 that it shows gets no new row from these reads. The row shows with the next full read.
 
 The screen still reads everything. This full read runs every minute. With no change in the org, that is at most 180 points for each hour.
 The full read runs every 15 s, as it does without the live checks, in these cases:
 
 - Some PRs on the screen have checks in progress and others do not. The live checks then ask only about the PRs with checks in progress.
-- More than 7 open PRs are on the screen. That is more than the live checks ask about in 15 s.
+- More than 7 open PRs are on the screen, with the default `--probe`. That is more than the live checks ask about in 15 s.
 - A change needs the full read to show in the right place, such as a new mention in an issue or a review request to a team. The full read then starts 3 s after the change, and not earlier than 15 s after the last full read.
 - Three checks in a row failed. The header shows the error.
 
@@ -4887,7 +4887,7 @@ In an org that changes all the time, the full read so runs every 15 s. With the 
 With `--interval`, the full read runs at that period in every case.
 
 In measurements, GitHub's API showed a change from 1 s to 15 s after the time that GitHub gives for the change (`updated_at`). The live checks cannot shorten that.
-If GitHub rate-limits the checks, the screen waits for the reset time and then asks half as often.
+If GitHub rate-limits the live checks, they stop until the reset time and then run half as often. Until then the full read runs every 15 s.
 An account that is not an org has no such checks. `--probe 0` turns them off.
 
 | Key | Action |

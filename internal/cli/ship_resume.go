@@ -160,7 +160,7 @@ func (rec *shipResume) check(branch string, flags shipFlags) error {
 	what := ""
 	switch {
 	case branch != rec.Branch:
-		what = fmt.Sprintf("on branch %s, not %s", rec.Branch, branch)
+		what = fmt.Sprintf("it is on branch %s, and the current branch is %s", rec.Branch, branch)
 	case flags.version != "" && normalizeShipVersion(flags.version) != rec.Tag:
 		what = "not " + normalizeShipVersion(flags.version)
 	case flags.bump != "" && flags.bump != rec.Bump:

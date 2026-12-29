@@ -125,7 +125,8 @@ Watch steps run only when a release tag was actually pushed; a failure aborts wi
 If a push fails, for example because the connection drops, run `gk ship` again.
 ship continues with the release commit that it made.
 It does not run preflight, the `ship.prepare` steps, or the changelog update a second time.
-It creates the tag again if the tag is gone, and then pushes the branch, the base, and the tag.
+It creates the tag again if the tag is gone, and then does the same pushes as a first run: the branch, the base if ship fast-forwarded it, and the tag.
+If ship fast-forwarded the base and the branch has no upstream, it does not push the branch.
 The plan shows a `Resume:` line, and the `--json` plan has `"resume": true`.
 
 ship continues only while HEAD is that release commit.

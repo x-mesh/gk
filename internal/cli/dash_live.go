@@ -463,11 +463,15 @@ func applyDashRepoPR(res *ghapi.DashResult, pr ghapi.DashPR, replace bool) (know
 		open.Items = slices.Delete(open.Items, i, i+1)
 		open.Total = max(open.Total-1, len(open.Items))
 	}
-	if pr.State == "MERGED" && !slices.ContainsFunc(merged.Items, same) {
+	if pr.State == "MERGED" {
 		// A full read leaves out the checks of a merged pull request.
 		pr.NodeID, pr.Rollup, pr.Checks, pr.ChecksTotal, pr.ReviewStatus = "", "", nil, 0, nil
-		merged.Total++
-		merged.Items = slices.Insert(merged.Items, 0, pr)
+		if j := slices.IndexFunc(merged.Items, same); j < 0 {
+			merged.Total++
+			merged.Items = slices.Insert(merged.Items, 0, pr)
+		} else if replace {
+			merged.Items[j] = pr
+		}
 	}
 	return !more
 }

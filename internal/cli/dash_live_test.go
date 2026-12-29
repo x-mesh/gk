@@ -1185,6 +1185,11 @@ func TestApplyDashItems_Repository(t *testing.T) {
 	if !known || !slices.Equal(prNumbers(res.RepoOpen), []int{2}) || len(res.MyPRs.Items) != 0 || !slices.Equal(prNumbers(res.RepoMerged), []int{1, 9}) || res.RepoMerged.Items[0].Rollup != "" {
 		t.Errorf("merged: known=%v open=%v mine=%v merged=%+v", known, prNumbers(res.RepoOpen), prNumbers(res.MyPRs), res.RepoMerged)
 	}
+	edited := pr(9, "you", "MERGED")
+	edited.PRs[0].Title = "edited"
+	if res, _ = apply(true, edited); len(res.RepoMerged.Items) != 1 || res.RepoMerged.Items[0].Title != "edited" {
+		t.Errorf("an edited merged one: merged=%+v", res.RepoMerged)
+	}
 	if res, known = apply(true, pr(2, "you", "CLOSED")); !known || !slices.Equal(prNumbers(res.RepoOpen), []int{1}) || len(res.RepoMerged.Items) != 1 {
 		t.Errorf("closed: known=%v open=%v merged=%v", known, prNumbers(res.RepoOpen), prNumbers(res.RepoMerged))
 	}
@@ -1347,11 +1352,22 @@ func TestDashLive_LocalStateKeepsThePlainInterval(t *testing.T) {
 		t.Fatal("no second local read for the changed pull request")
 	}
 
-	// The end of a read from before a full read is dropped.
+	// The end of a read from before a full read is dropped. It says nothing
+	// about the age of the state on the screen, and the read that a changed
+	// pull request asked for still runs.
+	m.localAgain = false
+	at := m.localAt
+	clock.advance(10 * time.Second)
 	m.Update(dashLocalMsg{seq: m.seq - 1, in: dashInputs{LocalNotes: []string{"old"}}})
-	if slices.Contains(m.snap.Notes, "old") {
-		t.Errorf("notes %q: an old local read won", m.snap.Notes)
+	if slices.Contains(m.snap.Notes, "old") || !m.localAt.Equal(at) || m.localInFlight {
+		t.Errorf("a dropped local read: notes %q, read at %v (was %v), in flight %v", m.snap.Notes, m.localAt, at, m.localInFlight)
 	}
+	m.localInFlight, m.localAgain = true, true
+	m.Update(dashLocalMsg{seq: m.seq - 1})
+	if !m.localInFlight {
+		t.Error("a dropped local read also dropped the one asked for after it")
+	}
+	m.localInFlight = false
 
 	m.Update(key("w"))
 	clock.advance(time.Minute)

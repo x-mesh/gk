@@ -4866,7 +4866,7 @@ Press `w` to turn it off.
 One refresh costs 3 GraphQL points, in a repository and with `--org`.
 At one refresh every 15 s, that is at most 720 points of the 5000 points that a token has for each hour.
 
-In a repository and with `--org`, the screen is live, and the header shows `live`.
+In a repository, and with `--org` for an org, the screen is live, and the header shows `live`.
 Every `--probe`, the screen asks GitHub whether a PR or an issue of the repository or the org changed.
 On every second check, it also asks about the checks of one PR on the screen. PRs with checks in progress go first and take turns. With no checks in progress, all PRs take turns.
 These are conditional requests. While nothing changed, GitHub answers `304`, and the request costs no rate-limit points.

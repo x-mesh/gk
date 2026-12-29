@@ -342,13 +342,16 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case dashLocalMsg:
 		m.localInFlight = false
-		m.localAt = m.now()
 		again := m.localAgain
 		m.localAgain = false
-		// A full read that ended in between read the local repository too.
+		// A full read that started in between reads the local repository too.
 		if msg.seq != m.seq || m.in == nil || m.ctx.Err() != nil {
+			if again {
+				return m, m.startLocal()
+			}
 			return m, nil
 		}
+		m.localAt = m.now()
 		in := *m.in
 		in.Local, in.Forecast, in.Unreleased, in.Commits, in.LocalNotes = msg.in.Local, msg.in.Forecast, msg.in.Unreleased, msg.in.Commits, msg.in.LocalNotes
 		cmd := m.show(in)

@@ -130,6 +130,7 @@ The plan shows a `Resume:` line, and the `--json` plan has `"resume": true`.
 
 ship continues only while HEAD is that release commit.
 If you add commits, or integrate commits from the remote, the full release runs again with preflight, and it keeps the version section that is in `CHANGELOG.md`.
+If the tag of the failed run is not on the remote, ship keeps the version and moves the tag to the new release commit.
 A run on another branch, or with another version or bump, stops with the error code `ship-release-pending`.
 ship keeps the state in `gk-ship-resume.json` in the git dir and removes it after the push.
 

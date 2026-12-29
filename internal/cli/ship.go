@@ -174,6 +174,9 @@ type shipPlan struct {
 	// Resume is the release that an earlier run prepared at HEAD and did not
 	// publish. The run then goes straight to the tag and the push.
 	Resume *shipResume
+	// ReplaceTag is set when NextTag exists locally at an earlier attempt of
+	// this release that was not published.
+	ReplaceTag bool
 }
 
 func runShip(cmd *cobra.Command, args []string) error {
@@ -598,8 +601,17 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 		}
 	}
 
+	unpublishedTag := ""
+	if !flags.noRelease {
+		unpublishedTag = unpublishedShipTag(ctx, r, remote, branch)
+	}
+	describeArgs := []string{"describe", "--tags", "--abbrev=0"}
+	if unpublishedTag != "" {
+		describeArgs = append(describeArgs, "--exclude", unpublishedTag)
+	}
+
 	latestTag := "v0.0.0"
-	if out, _, err := r.Run(ctx, "describe", "--tags", "--abbrev=0"); err == nil {
+	if out, _, err := r.Run(ctx, describeArgs...); err == nil {
 		if tag := strings.TrimSpace(string(out)); tag != "" {
 			latestTag = tag
 		}
@@ -645,7 +657,7 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 		if err := validateShipVersion(nextTag); err != nil {
 			return shipPlan{}, err
 		}
-		if _, _, err := r.Run(ctx, "rev-parse", "--verify", "refs/tags/"+nextTag); err == nil {
+		if _, _, err := r.Run(ctx, "rev-parse", "--verify", "refs/tags/"+nextTag); err == nil && nextTag != unpublishedTag {
 			return shipPlan{}, WithHint(
 				fmt.Errorf("ship: tag %s already exists locally", nextTag),
 				"delete with `git tag -d "+nextTag+"` (only if it hasn't been pushed) or pick a different version with --version")
@@ -712,6 +724,7 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 		Remote:         remote,
 		LatestTag:      latestTag,
 		NextTag:        nextTag,
+		ReplaceTag:     unpublishedTag != "" && nextTag == unpublishedTag,
 		Bump:           bump,
 		CommitCount:    len(commits),
 		RepoRoot:       repoRoot,

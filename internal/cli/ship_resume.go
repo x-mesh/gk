@@ -53,9 +53,9 @@ func shipHead(ctx context.Context, r git.Runner) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// loadShipResume returns the prepared release at HEAD, or nil. An unreadable
-// file is nil too: the full release is always a correct answer.
-func loadShipResume(ctx context.Context, r git.Runner) *shipResume {
+// readShipResume returns the recorded release, or nil. An unreadable file is nil
+// too: the full release is always a correct answer.
+func readShipResume(ctx context.Context, r git.Runner) *shipResume {
 	path := shipResumePath(ctx, r)
 	if path == "" {
 		return nil
@@ -68,10 +68,39 @@ func loadShipResume(ctx context.Context, r git.Runner) *shipResume {
 	if json.Unmarshal(raw, &rec) != nil || rec.Schema != shipResumeSchema || rec.Tag == "" {
 		return nil
 	}
+	return &rec
+}
+
+// loadShipResume returns the prepared release at HEAD, or nil.
+func loadShipResume(ctx context.Context, r git.Runner) *shipResume {
+	rec := readShipResume(ctx, r)
+	if rec == nil {
+		return nil
+	}
 	if head, err := shipHead(ctx, r); err != nil || head != rec.Head {
 		return nil
 	}
-	return &rec
+	return rec
+}
+
+// unpublishedShipTag returns the local tag that a failed run on branch left, or
+// "". HEAD can be past that release or a rewrite of it. The fetch in planning
+// prunes the tag only with fetch.prune set, so ship must not depend on that. A
+// remote that cannot be read gives "": the tag can be public then.
+func unpublishedShipTag(ctx context.Context, r git.Runner, remote, branch string) string {
+	rec := readShipResume(ctx, r)
+	if rec == nil || rec.Branch != branch {
+		return ""
+	}
+	at, _, err := r.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/tags/"+rec.Tag+"^{commit}")
+	if err != nil || strings.TrimSpace(string(at)) != rec.Head {
+		return ""
+	}
+	out, _, err := r.Run(ctx, "ls-remote", "--tags", remote, "refs/tags/"+rec.Tag)
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		return ""
+	}
+	return rec.Tag
 }
 
 // saveShipResume records the release that plan prepared at HEAD.
@@ -138,7 +167,8 @@ func (rec *shipResume) describe() string {
 }
 
 // tagShipRelease creates the release tag at HEAD. A resumed run keeps the tag
-// that is there. It can be gone: planning prunes the tags the remote lacks.
+// that is there. It can be gone: with fetch.prune set, planning prunes the tags
+// the remote lacks. A full run moves the tag that a failed run left.
 func tagShipRelease(ctx context.Context, r git.Runner, out io.Writer, plan shipPlan) error {
 	ok := color.New(color.FgGreen, color.Bold).SprintFunc()
 	tag := color.New(color.FgMagenta, color.Bold).SprintFunc()
@@ -152,7 +182,11 @@ func tagShipRelease(ctx context.Context, r git.Runner, out io.Writer, plan shipP
 			return nil
 		}
 	}
-	if _, stderr, err := r.Run(ctx, "tag", "-a", plan.NextTag, "-m", "Release "+plan.NextTag); err != nil {
+	args := []string{"tag", "-a", plan.NextTag, "-m", "Release " + plan.NextTag}
+	if plan.ReplaceTag {
+		args = append(args, "--force")
+	}
+	if _, stderr, err := r.Run(ctx, args...); err != nil {
 		return fmt.Errorf("ship: create tag: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
 	fmt.Fprintf(out, "%s tagged %s\n", ok("✓"), tag(plan.NextTag))

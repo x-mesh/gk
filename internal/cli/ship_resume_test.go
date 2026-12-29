@@ -190,26 +190,66 @@ func TestShipResume_BlocksAnotherRelease(t *testing.T) {
 	}
 }
 
-// When the remote moved, the release commit gets new commits on top of it. That
-// code was not checked, so preflight runs again, and the version section that is
-// there must not be written a second time.
+// When the remote moved, the release commit gets new commits on top of it, or a
+// rebase rewrites it. That code was not checked, so preflight runs again, and the
+// version section that is there must not be written a second time. The tag of the
+// failed run stays unless fetch.prune is set, and must not count as a release.
 func TestShipResume_NewCommitsRunPreflightAgain(t *testing.T) {
+	for _, prune := range []string{"false", "true"} {
+		for _, tc := range []struct {
+			name, log string
+			change    func(*testutil.Repo)
+		}{
+			{"added", "fix: more\nrelease: v0.1.1\nfix: a bug", func(r *testutil.Repo) { r.Commit("fix: more") }},
+			{"rewritten", "release: v0.1.1\nfix: a bug", func(r *testutil.Repo) {
+				r.RunGit("branch", "-f", "main", "origin/main")
+				r.RunGit("add", "-A")
+				r.RunGit("commit", "-q", "--amend", "--no-edit")
+			}},
+		} {
+			t.Run(tc.name+"/prune="+prune, func(t *testing.T) {
+				f := newShipResumeFixture(t)
+				f.repo.RunGit("config", "fetch.prune", prune)
+				f.cfg.Preflight.Steps = append(f.cfg.Preflight.Steps, config.PreflightStep{Name: "commit-lint", Command: "commit-lint"})
+				f.refuse("refs/heads/*")
+				_, _ = f.ship(shipFlags{})
+				f.accept()
+				f.repo.WriteFile("more.txt", "more\n")
+				tc.change(f.repo)
+				if out, err := f.ship(shipFlags{}); err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				if n := f.preflightRuns(); n != 2 {
+					t.Errorf("preflight ran %d times, want 2", n)
+				}
+				f.assertReleased("v0.1.1", strings.TrimSpace(f.repo.RunGit("rev-parse", "HEAD")))
+				if log := f.repo.RunGit("log", "--format=%s", "v0.1.0..HEAD"); log != tc.log {
+					t.Errorf("the commits were rewritten:\n%s", log)
+				}
+			})
+		}
+	}
+}
+
+// A tag that reached the remote by hand is a release, and ship must not move it.
+func TestShipResume_KeepsAPublishedTag(t *testing.T) {
 	f := newShipResumeFixture(t)
-	f.cfg.Preflight.Steps = append(f.cfg.Preflight.Steps, config.PreflightStep{Name: "commit-lint", Command: "commit-lint"})
 	f.refuse("refs/heads/*")
 	_, _ = f.ship(shipFlags{})
 	f.accept()
+	f.repo.RunGit("push", "-q", "origin", "v0.1.1")
+	published := f.remoteRef("refs/tags/v0.1.1")
+	if published == "" {
+		t.Fatal("the failed run left no tag to publish")
+	}
 	f.repo.WriteFile("more.txt", "more\n")
 	f.repo.Commit("fix: more")
 	if out, err := f.ship(shipFlags{}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if n := f.preflightRuns(); n != 2 {
-		t.Errorf("preflight ran %d times, want 2", n)
-	}
-	f.assertReleased("v0.1.1", strings.TrimSpace(f.repo.RunGit("rev-parse", "HEAD")))
-	if log := f.repo.RunGit("log", "--format=%s", "v0.1.0..HEAD"); log != "fix: more\nrelease: v0.1.1\nfix: a bug" {
-		t.Errorf("the commits were rewritten:\n%s", log)
+	f.assertReleased("v0.1.2", strings.TrimSpace(f.repo.RunGit("rev-parse", "HEAD")))
+	if got := strings.TrimSpace(f.repo.RunGit("rev-parse", "refs/tags/v0.1.1")); got != published {
+		t.Errorf("v0.1.1 moved to %s, want %s", got, published)
 	}
 }
 

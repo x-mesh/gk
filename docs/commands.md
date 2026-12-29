@@ -120,6 +120,22 @@ ship:
 
 Watch steps run only when a release tag was actually pushed; a failure aborts with a rerun hint (the tag is already public — re-shipping is not the fix). Verify failures name the failing step and pass its output through. `continue_on_failure: true` marks a step advisory in either list. The whole pipeline appears in `gk ship --dry-run` and the `--json` plan (which also carries the resolved `wait` value), and "Ship complete" only prints after every hook has passed.
 
+### Continue after a failed push
+
+If a push fails, for example because the connection drops, run `gk ship` again.
+ship continues with the release commit that it made.
+It does not run preflight, the `ship.prepare` steps, or the changelog update a second time.
+It creates the tag again if the tag is gone, and then pushes the branch, the base, and the tag.
+The plan shows a `Resume:` line, and the `--json` plan has `"resume": true`.
+
+ship continues only while HEAD is that release commit.
+If you add commits, or integrate commits from the remote, the full release runs again with preflight, and it keeps the version section that is in `CHANGELOG.md`.
+If the tag of the failed run is not on the remote, ship keeps the version and moves the tag to the new release commit.
+A run on another branch, or with another version or bump, stops with the error code `ship-release-pending`.
+ship keeps the state in `gk-ship-resume.json` in the git dir and removes it after the push.
+
+### Skip the pipeline
+
 With `wait: false` (or `--wait=false`) ship ends at the push: the release is published but untracked, and the skipped watch/verify commands are printed as a NOTE to run manually once CI has had time to run. An explicit `--wait` re-enables the pipeline for one run when the config turns it off.
 
 ### Examples

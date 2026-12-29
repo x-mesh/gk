@@ -47,6 +47,10 @@ Release pipeline (config ship:):
   ship.auto_confirm: true makes -y the default; --yes=false restores the
   prompt for one run.
 
+If a push fails, run gk ship again. It continues with the release commit it
+made: it does not run preflight or write the changelog a second time. This holds
+while HEAD is that commit; with new commits, the full release runs again.
+
 When CHANGELOG.md's [Unreleased] is empty, ship drafts the section from the
 conventional commits in the release range and shows it in the plan for review.
 The global --json flag with --dry-run emits the whole plan as JSON for tooling.`,
@@ -167,6 +171,12 @@ type shipPlan struct {
 	// the new version section on execution. Empty means the user-written
 	// [Unreleased] body (or nothing) is promoted as before.
 	ChangelogDraft string
+	// Resume is the release that an earlier run prepared at HEAD and did not
+	// publish. The run then goes straight to the tag and the push.
+	Resume *shipResume
+	// ReplaceTag is set when NextTag exists locally at an earlier attempt of
+	// this release that was not published.
+	ReplaceTag bool
 }
 
 func runShip(cmd *cobra.Command, args []string) error {
@@ -345,7 +355,7 @@ func runShipCore(ctx context.Context, deps shipDeps, flags shipFlags) error {
 		return runShipSquash(ctx, deps.Runner, plan)
 	}
 
-	if !flags.skipPreflight {
+	if !flags.skipPreflight && plan.Resume == nil {
 		cleaned, err := autoCleanShipCommitLint(ctx, deps, plan)
 		if err != nil {
 			return err
@@ -366,24 +376,31 @@ func runShipCore(ctx context.Context, deps shipDeps, flags shipFlags) error {
 	if err := confirmShip(deps, plan, flags); err != nil {
 		return err
 	}
-	if err := runShipHookList(ctx, deps, "Prepare", plan.Prepare, false); err != nil {
-		return err
-	}
+	if plan.Resume == nil {
+		if err := runShipHookList(ctx, deps, "Prepare", plan.Prepare, false); err != nil {
+			return err
+		}
 
-	changed, err := applyShipReleaseFiles(plan)
-	if err != nil {
-		return err
-	}
-	if changed {
-		if _, stderr, err := deps.Runner.Run(ctx, "add", "-A"); err != nil {
-			return fmt.Errorf("ship: stage release files: %s: %w", strings.TrimSpace(string(stderr)), err)
+		changed, err := applyShipReleaseFiles(plan)
+		if err != nil {
+			return err
 		}
-		if _, stderr, err := deps.Runner.Run(ctx, "commit", "-m", "release: "+plan.NextTag); err != nil {
-			return fmt.Errorf("ship: release commit: %s: %w", strings.TrimSpace(string(stderr)), err)
+		if changed {
+			if _, stderr, err := deps.Runner.Run(ctx, "add", "-A"); err != nil {
+				return fmt.Errorf("ship: stage release files: %s: %w", strings.TrimSpace(string(stderr)), err)
+			}
+			if _, stderr, err := deps.Runner.Run(ctx, "commit", "-m", "release: "+plan.NextTag); err != nil {
+				return fmt.Errorf("ship: release commit: %s: %w", strings.TrimSpace(string(stderr)), err)
+			}
+			ok := color.New(color.FgGreen, color.Bold).SprintFunc()
+			tag := color.New(color.FgMagenta, color.Bold).SprintFunc()
+			fmt.Fprintf(deps.Out, "%s committed release metadata: %s\n", ok("✓"), tag(plan.NextTag))
 		}
-		ok := color.New(color.FgGreen, color.Bold).SprintFunc()
-		tag := color.New(color.FgMagenta, color.Bold).SprintFunc()
-		fmt.Fprintf(deps.Out, "%s committed release metadata: %s\n", ok("✓"), tag(plan.NextTag))
+		if !flags.noRelease {
+			if err := saveShipResume(ctx, deps.Runner, plan, flags); err != nil {
+				fmt.Fprintf(deps.ErrOut, "ship: could not save the release state, so a failed push cannot be continued: %v\n", err)
+			}
+		}
 	}
 
 	// Fast-forward the base branch to this branch's tip so the release lands on
@@ -417,17 +434,17 @@ func runShipCore(ctx context.Context, deps shipDeps, flags shipFlags) error {
 	}
 
 	if !flags.noRelease {
-		if _, stderr, err := deps.Runner.Run(ctx, "tag", "-a", plan.NextTag, "-m", "Release "+plan.NextTag); err != nil {
-			return fmt.Errorf("ship: create tag: %s: %w", strings.TrimSpace(string(stderr)), err)
+		if err := tagShipRelease(ctx, deps.Runner, deps.Out, plan); err != nil {
+			return err
 		}
-		ok := color.New(color.FgGreen, color.Bold).SprintFunc()
-		tag := color.New(color.FgMagenta, color.Bold).SprintFunc()
-		fmt.Fprintf(deps.Out, "%s tagged %s\n", ok("✓"), tag(plan.NextTag))
 	}
 
 	if flags.push {
 		if err := runShipPush(ctx, deps.Runner, deps.Out, deps.ErrOut, plan, flags); err != nil {
 			return err
+		}
+		if !flags.noRelease {
+			clearShipResume(ctx, deps.Runner)
 		}
 	}
 
@@ -568,8 +585,33 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 		repoRoot = strings.TrimSpace(string(out))
 	}
 
+	if !flags.noRelease {
+		if rec := loadShipResume(ctx, r); rec != nil {
+			if err := rec.check(branch, flags); err != nil {
+				return shipPlan{}, err
+			}
+			_, changelog := detectShipReleaseFiles(repoRoot)
+			return shipPlan{
+				Branch: branch, Base: base, Remote: remote, RepoRoot: repoRoot,
+				LatestTag: rec.LatestTag, NextTag: rec.Tag, Bump: rec.Bump, CommitCount: rec.CommitCount,
+				Changelog: changelog, MergeToBase: mergeToBase, Resume: rec,
+				Watch: cfg.Ship.Watch, Verify: cfg.Ship.Verify,
+				Artifact: cfg.Ship.Artifact, PostRelease: cfg.Ship.PostRelease,
+			}, nil
+		}
+	}
+
+	unpublishedTag := ""
+	if !flags.noRelease {
+		unpublishedTag = unpublishedShipTag(ctx, r, remote, branch)
+	}
+	describeArgs := []string{"describe", "--tags", "--abbrev=0"}
+	if unpublishedTag != "" {
+		describeArgs = append(describeArgs, "--exclude", unpublishedTag)
+	}
+
 	latestTag := "v0.0.0"
-	if out, _, err := r.Run(ctx, "describe", "--tags", "--abbrev=0"); err == nil {
+	if out, _, err := r.Run(ctx, describeArgs...); err == nil {
 		if tag := strings.TrimSpace(string(out)); tag != "" {
 			latestTag = tag
 		}
@@ -615,7 +657,7 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 		if err := validateShipVersion(nextTag); err != nil {
 			return shipPlan{}, err
 		}
-		if _, _, err := r.Run(ctx, "rev-parse", "--verify", "refs/tags/"+nextTag); err == nil {
+		if _, _, err := r.Run(ctx, "rev-parse", "--verify", "refs/tags/"+nextTag); err == nil && nextTag != unpublishedTag {
 			return shipPlan{}, WithHint(
 				fmt.Errorf("ship: tag %s already exists locally", nextTag),
 				"delete with `git tag -d "+nextTag+"` (only if it hasn't been pushed) or pick a different version with --version")
@@ -669,8 +711,10 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 	// the conventional commits in the release range so the version section
 	// never ships hollow. The draft is part of the plan — the user reviews
 	// it at the confirm gate (or in --dry-run/--json) before it is written.
+	// The section of this version is already there when a release was prepared,
+	// not published, and got more commits.
 	changelogDraft := ""
-	if changelog != "" && !flags.noRelease && shipChangelogUnreleasedEmpty(changelog) {
+	if changelog != "" && !flags.noRelease && shipChangelogUnreleasedEmpty(changelog) && !shipChangelogHasVersion(changelog, nextTag) {
 		changelogDraft = draftShipChangelog(commits)
 	}
 
@@ -680,6 +724,7 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 		Remote:         remote,
 		LatestTag:      latestTag,
 		NextTag:        nextTag,
+		ReplaceTag:     unpublishedTag != "" && nextTag == unpublishedTag,
 		Bump:           bump,
 		CommitCount:    len(commits),
 		RepoRoot:       repoRoot,
@@ -878,6 +923,8 @@ func shipHasPreflightStep(cfg *config.Config, command string) bool {
 	return false
 }
 
+var shipReleaseSubjectRE = regexp.MustCompile(`^release: v\d+\.\d+\.\d+\S*$`)
+
 func runShipCommitLint(ctx context.Context, r git.Runner, cfg *config.Config, plan shipPlan) error {
 	rangeSpec := "HEAD"
 	if plan.LatestTag != "" && plan.LatestTag != "v0.0.0" {
@@ -917,6 +964,11 @@ func runShipCommitLint(ctx context.Context, r git.Runner, cfg *config.Config, pl
 		sha := parts[0]
 		if len(sha) > 8 {
 			sha = sha[:8]
+		}
+		// The commit of a release that was prepared and not published. ship
+		// wrote it, and "release" is not a type that a config has to allow.
+		if shipReleaseSubjectRE.MatchString(strings.TrimSpace(parts[1])) {
+			continue
 		}
 		issues := commitlint.Lint(commitlint.Parse(parts[1]), rules)
 		if len(issues) == 0 {
@@ -986,7 +1038,7 @@ func runShipPush(ctx context.Context, r git.Runner, out, errOut io.Writer, plan 
 		stdout, stderr, err := r.Run(ctx, "push", plan.Remote, plan.Branch)
 		if err != nil {
 			fmt.Fprint(errOut, string(stderr))
-			return fmt.Errorf("ship: push branch: %w", err)
+			return shipPushErr("branch", stderr, err)
 		}
 		fmt.Fprint(out, string(stdout))
 		fmt.Fprint(errOut, string(stderr))
@@ -1000,10 +1052,7 @@ func runShipPush(ctx context.Context, r git.Runner, out, errOut io.Writer, plan 
 		stdout, stderr, err := r.Run(ctx, "push", plan.Remote, plan.Base)
 		if err != nil {
 			fmt.Fprint(errOut, string(stderr))
-			return WithHint(
-				fmt.Errorf("ship: push base %s: %w", plan.Base, err),
-				"원격 "+plan.Base+"가 앞서 있으면 `gk sync` 후 다시 시도하세요 (force-push 안 함)",
-			)
+			return shipPushErr("base "+plan.Base, stderr, err)
 		}
 		fmt.Fprint(out, string(stdout))
 		fmt.Fprint(errOut, string(stderr))
@@ -1013,7 +1062,7 @@ func runShipPush(ctx context.Context, r git.Runner, out, errOut io.Writer, plan 
 		stdout, stderr, err := r.Run(ctx, "push", plan.Remote, plan.NextTag)
 		if err != nil {
 			fmt.Fprint(errOut, string(stderr))
-			return fmt.Errorf("ship: push tag: %w", err)
+			return shipPushErr("tag", stderr, err)
 		}
 		fmt.Fprint(out, string(stdout))
 		fmt.Fprint(errOut, string(stderr))
@@ -1049,7 +1098,12 @@ func renderShipPlan(w io.Writer, plan shipPlan, flags shipFlags) {
 		fmt.Fprintf(w, "  %s   %s\n", label("Bump:     "), bumpVal)
 		fmt.Fprintf(w, "  %s   %s\n", label("Next tag: "), tag(plan.NextTag))
 	}
-	if len(plan.VersionFiles) > 0 {
+	if plan.Resume != nil {
+		fmt.Fprintf(w, "  %s   %s\n", label("Resume:   "), skip(plan.Resume.describe()))
+	}
+	if plan.Resume != nil {
+		fmt.Fprintf(w, "  %s   %s\n", label("Version:  "), label("in the release commit"))
+	} else if len(plan.VersionFiles) > 0 {
 		fmt.Fprintf(w, "  %s   %s\n", label("Version:  "), value(strings.Join(versionFilePaths(plan.VersionFiles), ", ")))
 	} else {
 		fmt.Fprintf(w, "  %s   %s\n", label("Version:  "), label("tag-only"))
@@ -1066,7 +1120,7 @@ func renderShipPlan(w io.Writer, plan shipPlan, flags shipFlags) {
 		pushVal = skip("false")
 	}
 	fmt.Fprintf(w, "  %s   %s\n", label("Push:     "), pushVal)
-	if flags.skipPreflight {
+	if flags.skipPreflight && plan.Resume == nil {
 		fmt.Fprintf(w, "  %s   %s\n", label("Preflight:"), skip("skipped"))
 	}
 	postVal := func(steps []config.PreflightStep) string {
@@ -1226,7 +1280,10 @@ type shipPlanJSON struct {
 	Changelog      string   `json:"changelog,omitempty"`
 	ChangelogDraft string   `json:"changelog_draft,omitempty"`
 	NoRelease      bool     `json:"no_release,omitempty"`
-	Push           bool     `json:"push"`
+	// Resume is true when the run publishes a release that an earlier run
+	// prepared: preflight, the changelog, and the commit are done.
+	Resume bool `json:"resume,omitempty"`
+	Push   bool `json:"push"`
 	// Wait mirrors the resolved --wait / ship.wait value: false means the
 	// live run returns right after the push without running watch/verify.
 	Wait        bool           `json:"wait"`
@@ -1268,6 +1325,7 @@ func renderShipPlanJSON(w io.Writer, plan shipPlan, flags shipFlags) error {
 		Changelog:      plan.Changelog,
 		ChangelogDraft: plan.ChangelogDraft,
 		NoRelease:      flags.noRelease,
+		Resume:         plan.Resume != nil,
 		Push:           flags.push,
 		Wait:           !flags.noWait,
 		Preflight:      shipStepsToJSON(plan.Preflight),
@@ -1474,6 +1532,11 @@ func shipChangelogUnreleasedEmpty(path string) bool {
 		rest = rest[:next]
 	}
 	return strings.TrimSpace(rest) == ""
+}
+
+func shipChangelogHasVersion(path, tag string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(b), "\n## ["+strings.TrimPrefix(tag, "v")+"]")
 }
 
 // writeShipChangelogSection inserts "## [version] - <today>" with the given

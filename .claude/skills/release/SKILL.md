@@ -77,6 +77,7 @@ Ship surfaces the failing step name + command output verbatim. Match and remedia
 | Failure | Fix |
 |---|---|
 | preflight `lint`/`test` | Fix the code, commit, re-run `/release`. Never `--skip-preflight` to force a release |
+| push fails before the tag is on the remote (network, SSH timeout) | Run `./bin/gk ship -y` again: it continues from the release commit without preflight. Check with `--dry-run --json` that `resume` is `true`. Never reset the release commit by hand |
 | watch: `401 Bad credentials` (tap API) | `HOMEBREW_TAP_GITHUB_TOKEN` expired — regenerate PAT, `gh secret set`, then rerun the printed watch command |
 | watch: `403 Resource not accessible` | PAT lacks `contents: write` on `x-mesh/homebrew-tap` — recreate fine-grained PAT |
 | watch: `422 already_exists` (asset upload) | Stale partial release: `gh release delete vX.Y.Z -R x-mesh/gk --yes`, rerun the workflow (`gh run rerun --failed`). Do NOT delete the tag |

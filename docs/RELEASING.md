@@ -80,6 +80,10 @@ Archives are written to `dist/` as lowercase, versionless stable names such as
 
 ## Verify or resume
 
+If the push fails before the tag is on `origin`, run `./bin/gk ship -y` again. ship
+continues with the release commit that it made and does not run preflight again.
+Do not reset the release commit by hand.
+
 `gk ship -y` already waits and verifies. If an external failure interrupts the
 watch after the tag was pushed, do not create the tag again. Inspect and rerun
 the existing workflow, then execute the failed verification command printed by
@@ -97,6 +101,7 @@ brew info --cask x-mesh/tap/gk
 | Symptom | Action |
 |---|---|
 | preflight lint/test/E2E failure | Fix and commit the code; rerun the plan |
+| push failure before the tag is on `origin` | Run `./bin/gk ship -y` again; it continues from the release commit |
 | no workflow found after the discovery window | Confirm the tag exists on `origin`, then inspect Actions; do not re-ship |
 | release workflow failure | Fix the workflow cause and rerun the existing run |
 | tap-cask verification failure | Inspect GoReleaser logs and `Casks/gk.rb`; rerun verification after correction |

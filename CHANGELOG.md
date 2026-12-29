@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gk ship` continues after a failed push. Run it again, and it publishes the release commit that it made: it creates the tag again if the tag is gone, and pushes the branch, the base, and the tag, without a second preflight. Before, the second run did not know about the first. It ran the full preflight again, and it wrote a second section for the same version in `CHANGELOG.md`. The plan shows a `Resume:` line, and the `--json` plan has `"resume": true`. ship continues only while HEAD is that commit. A run on another branch, or with another version or bump, stops with the error code `ship-release-pending`.
+
+### Fixed
+
+- `gk ship` accepts its own `release: vX.Y.Z` commit in the `commit-lint` preflight step. Before, when you added a commit after a failed push, that commit failed the lint because `release` is not a default type, and ship tried to squash the commits of the release.
+- After a failed push, `gk ship` no longer writes a second section for a version that `CHANGELOG.md` already has, also when commits were added in between.
+
 ## [0.172.1] - 2026-12-29
 
 ### Changed

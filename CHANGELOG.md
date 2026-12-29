@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `gk ship` accepts its own `release: vX.Y.Z` commit in the `commit-lint` preflight step. Before, when you added a commit after a failed push, that commit failed the lint because `release` is not a default type, and ship tried to squash the commits of the release.
+- `gk ship` accepts its own `release: vX.Y.Z` commit in the `commit-lint` preflight step. Before, when you added a commit after a failed push, that commit failed the lint because `release` is not a default type, and ship tried to squash the commits of the release. A `release:` commit that you wrote yourself still has to pass the lint.
 - After a failed push, `gk ship` no longer writes a second section for a version that `CHANGELOG.md` already has, also when commits were added in between.
 
 ## [0.172.1] - 2026-12-29

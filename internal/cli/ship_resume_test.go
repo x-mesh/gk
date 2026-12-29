@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,6 +229,56 @@ func TestShipResume_NewCommitsRunPreflightAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Only the release commits that ship wrote skip commit-lint. One that a user
+// wrote has to pass the configured types, also while a release is pending.
+func TestShipResume_LintsAReleaseCommitOfTheUser(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		for _, subject := range []string{"release: v1.2.3", "release: v1.2.3custom"} {
+			t.Run(fmt.Sprintf("%s/pending=%t", subject, pending), func(t *testing.T) {
+				f := newShipResumeFixture(t)
+				lint := func() error {
+					return runShipCommitLint(context.Background(), &git.ExecRunner{Dir: f.repo.Dir}, f.cfg, shipPlan{LatestTag: "v0.1.0"})
+				}
+				if pending {
+					f.refuse("refs/heads/*")
+					_, _ = f.ship(shipFlags{})
+				}
+				if err := lint(); err != nil {
+					t.Fatalf("before the user's commit: %v", err)
+				}
+				f.repo.WriteFile("more.txt", "more\n")
+				f.repo.Commit(subject)
+				if err := lint(); err == nil || !strings.Contains(err.Error(), "1 release commit message(s) failed") {
+					t.Errorf("err = %v, want one lint failure", err)
+				}
+			})
+		}
+	}
+}
+
+// Each failed run can prepare another version. The release commits of all of
+// them are ship's own, so none may fail the lint and get squashed.
+func TestShipResume_AcceptsTheCommitsOfEachFailedRun(t *testing.T) {
+	f := newShipResumeFixture(t)
+	f.cfg.Preflight.Steps = append(f.cfg.Preflight.Steps, config.PreflightStep{Name: "commit-lint", Command: "commit-lint"})
+	f.refuse("refs/heads/*")
+	_, _ = f.ship(shipFlags{})
+	f.repo.WriteFile("feat.txt", "feat\n")
+	f.repo.Commit("feat: more")
+	_, _ = f.ship(shipFlags{})
+	f.accept()
+	f.repo.WriteFile("fix.txt", "fix\n")
+	f.repo.Commit("fix: last")
+	if out, err := f.ship(shipFlags{}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	f.assertReleased("v0.2.0", strings.TrimSpace(f.repo.RunGit("rev-parse", "HEAD")))
+	want := "fix: last\nrelease: v0.2.0\nfeat: more\nrelease: v0.1.1\nfix: a bug"
+	if log := f.repo.RunGit("log", "--format=%s", "v0.1.0..HEAD"); log != want {
+		t.Errorf("the commits were rewritten:\n%s", log)
 	}
 }
 

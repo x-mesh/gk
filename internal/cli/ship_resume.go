@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,15 +26,18 @@ const shipResumeSchema = 1
 // shipResume is a prepared release. It is good only for the exact commit in
 // Head: any other commit was not checked by the preflight it records.
 type shipResume struct {
-	Schema      int       `json:"schema"`
-	Tag         string    `json:"tag"`
-	Head        string    `json:"head"`
-	Branch      string    `json:"branch"`
-	LatestTag   string    `json:"latest_tag"`
-	Bump        string    `json:"bump"`
-	CommitCount int       `json:"commit_count"`
-	Preflight   bool      `json:"preflight"` // false when the run skipped it
-	SavedAt     time.Time `json:"saved_at"`
+	Schema      int    `json:"schema"`
+	Tag         string `json:"tag"`
+	Head        string `json:"head"`
+	Branch      string `json:"branch"`
+	LatestTag   string `json:"latest_tag"`
+	Bump        string `json:"bump"`
+	CommitCount int    `json:"commit_count"`
+	// Prepared has the tag of each release commit since the last published
+	// release: every failed run can add one with another version.
+	Prepared  []string  `json:"prepared"`
+	Preflight bool      `json:"preflight"` // false when the run skipped it
+	SavedAt   time.Time `json:"saved_at"`
 }
 
 // shipResumePath returns "" when git cannot name the path.
@@ -113,9 +117,14 @@ func saveShipResume(ctx context.Context, r git.Runner, plan shipPlan, flags ship
 	if err != nil {
 		return err
 	}
+	prepared := []string{plan.NextTag}
+	if prev := readShipResume(ctx, r); prev != nil {
+		prepared = append(prepared, prev.Prepared...)
+	}
 	raw, err := json.Marshal(shipResume{
 		Schema: shipResumeSchema, Tag: plan.NextTag, Head: head, Branch: plan.Branch,
 		LatestTag: plan.LatestTag, Bump: plan.Bump, CommitCount: plan.CommitCount,
+		Prepared:  prepared,
 		Preflight: !flags.skipPreflight, SavedAt: time.Now(),
 	})
 	if err != nil {
@@ -132,6 +141,16 @@ func clearShipResume(ctx context.Context, r git.Runner) {
 	if path := shipResumePath(ctx, r); path != "" {
 		_ = os.Remove(path)
 	}
+}
+
+// wrote reports whether message is a release commit of ship. It compares the
+// version and not the commit ID, because `gk sync` rewrites the commit.
+func (rec *shipResume) wrote(message string) bool {
+	if rec == nil {
+		return false
+	}
+	tag, ok := strings.CutPrefix(strings.TrimSpace(message), "release: ")
+	return ok && slices.Contains(rec.Prepared, tag)
 }
 
 // check refuses a run that asks for something other than the prepared release.

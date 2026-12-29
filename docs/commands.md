@@ -4892,7 +4892,7 @@ In measurements, GitHub's API showed a change from 1 s to 15 s after the time th
 If GitHub rate-limits the live checks, they stop until the reset time and then run half as often. Until then the full read runs every 15 s.
 In a repository, the screen reads the local branches, the worktrees, the unreleased PRs, and the forecast every 15 s, or at each `--interval`, and also after a PR changed. This sends nothing to GitHub.
 
-An account that is not an org has no live checks. A repository with issues turned off has none, because GitHub then lists no changes for it. `--probe 0` turns the live checks off.
+An account that is not an org has no live checks. A repository with issues turned off has none, because GitHub then lists no changes for it, and neither has one with no issue and no PR yet. `--probe 0` turns the live checks off.
 
 | Key | Action |
 |-----|--------|

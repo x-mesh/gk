@@ -335,7 +335,7 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.startFetch(), m.startParts(false))
 
 	case dashClockMsg:
-		if m.watch && m.live != nil && m.now().Sub(m.localAt) >= m.interval {
+		if m.watch && m.live != nil && !m.localInFlight && m.now().Sub(m.localAt) >= m.interval {
 			return m, tea.Batch(dashClock(), m.startLocal())
 		}
 		return m, dashClock()

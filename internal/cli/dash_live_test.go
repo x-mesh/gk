@@ -1326,6 +1326,12 @@ func TestDashLive_LocalStateKeepsThePlainInterval(t *testing.T) {
 	if !m.localInFlight || m.inFlight {
 		t.Fatalf("after 15s: local read %v, full read %v, want only the local one", m.localInFlight, m.inFlight)
 	}
+	// The clock ticks while the read runs: that asks for no second one.
+	clock.advance(time.Second)
+	m.Update(dashClockMsg{})
+	if m.localAgain {
+		t.Error("a clock tick during the local read asked for one more")
+	}
 	stale := m.reread(m.ctx, *m.in)
 
 	// A pull request changes during the local read: its row stays, and the

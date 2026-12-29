@@ -71,7 +71,12 @@ or 'gh auth login'.
 
 In a terminal, gk dash opens a screen that reads again every --interval;
 press w to turn auto-refresh off or on, r to refresh now. --watch=false
-starts with auto-refresh off. The screen opens with the last result, marked
+starts with auto-refresh off. With --org, the screen is live: every --probe
+it asks GitHub whether a PR, an issue, or the checks of a PR changed, with
+conditional requests that cost no rate-limit points while nothing changed,
+and it reads what changed at once. It then reads everything every minute,
+and every 15 s while those requests do not cover every PR on the screen.
+--interval sets one period for that, and --probe 0 turns the live checks off. The screen opens with the last result, marked
 "saved" with its time, until GitHub answers. Piped, in agent mode, or with --json it prints
 one snapshot.
 
@@ -85,7 +90,8 @@ example a review bot's) to show its state instead.`,
 	cmd.Flags().Lookup("org").NoOptDefVal = orgFlagSentinel
 	cmd.Flags().Bool("fetch", false, "fetch the remote before the forecast (no network git call by default)")
 	cmd.Flags().Bool("watch", true, "start the screen with auto-refresh on; --watch=false starts with it off (press w on the screen to toggle it)")
-	cmd.Flags().Duration("interval", dashDefaultInterval, "auto-refresh period on the screen, at least 15s")
+	cmd.Flags().Duration("interval", dashDefaultInterval, "auto-refresh period on the screen, at least 15s; with --org and not given, 1m while the --probe checks cover the screen")
+	cmd.Flags().Duration("probe", dashProbeDefault, "with --org, how often the screen asks GitHub for changes, at least 1s; 0 turns it off")
 	return cmd
 }
 
@@ -115,6 +121,10 @@ func runDash(cmd *cobra.Command, args []string) error {
 	if interval < dashMinInterval {
 		return fmt.Errorf("--interval %s is below the minimum of %s", interval, dashMinInterval)
 	}
+	probe, _ := cmd.Flags().GetDuration("probe")
+	if probe != 0 && probe < dashProbeMin {
+		return fmt.Errorf("--probe %s is below the minimum of %s (0 turns it off)", probe, dashProbeMin)
+	}
 	screen := promptAllowed()
 	// The default is on, so only an explicit --watch asks for the screen.
 	if cmd.Flags().Changed("watch") && boolFlag(cmd, "watch") && !screen {
@@ -130,7 +140,7 @@ func runDash(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if screen {
-		return runDashTUI(ctx, env, interval, boolFlag(cmd, "watch"))
+		return runDashTUI(ctx, env, dashScreenOpts{interval: interval, intervalSet: cmd.Flags().Changed("interval"), probe: probe, watch: boolFlag(cmd, "watch")})
 	}
 	snap, err := collectDash(ctx, env)
 	if err != nil {
@@ -177,6 +187,13 @@ func newDashEnv(ctx context.Context, cmd *cobra.Command, args []string) (dashEnv
 // collectDash reads GitHub, then the local repository and the forecast for a
 // repo: scope. A failed GitHub read is an error, never an empty snapshot.
 func collectDash(ctx context.Context, env dashEnv) (dashSnapshot, error) {
+	snap, _, err := collectDashRead(ctx, env)
+	return snap, err
+}
+
+// collectDashRead is collectDash that also returns what the snapshot was built
+// from, for a screen that changes rows between two reads.
+func collectDashRead(ctx context.Context, env dashEnv) (dashSnapshot, *dashInputs, error) {
 	q := dashQuery(env.prefix)
 	q.ReviewContext = env.reviewContext
 	// The slow reads run next to the dashboard queries. A failure shows in
@@ -215,7 +232,7 @@ func collectDash(ctx context.Context, env dashEnv) (dashSnapshot, error) {
 		stopSlow()
 		early.Wait()
 		slow.Wait()
-		return dashSnapshot{}, fmt.Errorf("gk dash: %w", err)
+		return dashSnapshot{}, nil, fmt.Errorf("gk dash: %w", err)
 	}
 	early.Wait()
 	in := dashInputs{Scope: env.prefix, Now: time.Now(), Res: res, ReviewContext: env.reviewContext}
@@ -252,7 +269,7 @@ func collectDash(ctx context.Context, env dashEnv) (dashSnapshot, error) {
 	for _, p := range parts {
 		p.apply(&snap)
 	}
-	return snap, nil
+	return snap, &in, nil
 }
 
 // dashBases lists the base branches of the repository's open PRs.

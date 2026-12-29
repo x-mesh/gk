@@ -10,8 +10,8 @@ import (
 	ghapi "github.com/x-mesh/gk/internal/github"
 )
 
-// The screen of an org asks GitHub for changes between two full reads. One
-// ask is a conditional request for the org's issue feed, which GitHub answers
+// The screen of an org or a repository asks GitHub for changes between two full
+// reads. One ask is a conditional request for the issue feed of the scope, which GitHub answers
 // with 304 and no rate-limit cost while nothing changed, and on every second
 // ask one more for the checks of a pull request head. What changed is then
 // read directly (DashItems), which costs 1 GraphQL point and does not wait for
@@ -71,6 +71,9 @@ type dashRecent struct {
 type dashWatch struct {
 	shown map[string]bool // row keys of the pull requests and issues in the lists
 	heads []dashWatchHead
+	// counts says that the screen counts open items that it does not list, as
+	// a repository does: one that closes then changes a count.
+	counts bool
 }
 
 type dashWatchHead struct {
@@ -123,7 +126,7 @@ func (l *dashLive) probe(ctx context.Context, w dashWatch) dashProbeMsg {
 	var msg dashProbeMsg
 	var feedErr, headErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { feedIDs, msg.needFull, feedErr = l.pollFeed(ctx, w.shown) })
+	wg.Go(func() { feedIDs, msg.needFull, feedErr = l.pollFeed(ctx, w) })
 	wg.Go(func() { headIDs, headErr = l.pollHeads(ctx, w.heads) })
 	wg.Wait()
 	ids := feedIDs
@@ -186,8 +189,8 @@ func (l *dashLive) spend() bool {
 
 // pollFeed returns the node IDs of the items that changed since the last
 // poll. A closed item that the screen does not show changes no row, so it is
-// left out.
-func (l *dashLive) pollFeed(ctx context.Context, shown map[string]bool) (ids []string, needFull bool, err error) {
+// left out. It needs a full read when the screen counts such items.
+func (l *dashLive) pollFeed(ctx context.Context, w dashWatch) (ids []string, needFull bool, err error) {
 	if l.now().Before(l.feedAfter) {
 		return nil, false, l.feedErr
 	}
@@ -206,7 +209,11 @@ func (l *dashLive) pollFeed(ctx context.Context, shown map[string]bool) (ids []s
 	for _, it := range items {
 		k := rowKey(it.Repo, it.Number)
 		seen[k] = it.UpdatedAt
-		if !l.primed || !it.UpdatedAt.After(l.seen[k]) || (!it.Open && !shown[k]) {
+		if !l.primed || !it.UpdatedAt.After(l.seen[k]) {
+			continue
+		}
+		if !it.Open && !w.shown[k] {
+			needFull = needFull || w.counts
 			continue
 		}
 		if it.NodeID == "" {
@@ -290,10 +297,10 @@ func (l *dashLive) pollHeads(ctx context.Context, heads []dashWatchHead) ([]stri
 	return ids, nil
 }
 
-// dashWatchOf lists what an org screen built from res shows.
+// dashWatchOf lists what a screen built from res shows.
 func dashWatchOf(res *ghapi.DashResult, now time.Time) dashWatch {
-	w := dashWatch{shown: map[string]bool{}}
-	for _, l := range []ghapi.DashPRList{res.MyPRs, res.ReviewPRs, res.OtherPRs} {
+	w := dashWatch{shown: map[string]bool{}, counts: res.HasRepo}
+	for _, l := range []ghapi.DashPRList{res.MyPRs, res.ReviewPRs, res.OtherPRs, res.RepoOpen} {
 		for _, p := range l.Items {
 			k := rowKey(p.Repo, p.Number)
 			if w.shown[k] {
@@ -307,7 +314,7 @@ func dashWatchOf(res *ghapi.DashResult, now time.Time) dashWatch {
 			w.heads = append(w.heads, dashWatchHead{key: k, repo: p.Repo, sha: p.HeadOID, nodeID: p.NodeID, active: active})
 		}
 	}
-	for _, l := range []ghapi.DashIssueList{res.Assigned, res.Mentioned, res.Authored} {
+	for _, l := range []ghapi.DashIssueList{res.Assigned, res.Mentioned, res.Authored, res.Unassigned} {
 		for _, is := range l.Items {
 			w.shown[rowKey(is.Repo, is.Number)] = true
 		}
@@ -316,7 +323,7 @@ func dashWatchOf(res *ghapi.DashResult, now time.Time) dashWatch {
 }
 
 // applyDashItems returns in with each item of a direct read in the lists that
-// the searches of an org would have it in. known is false when a full read
+// a full read would have it in. known is false when a full read
 // has to place an item: only the search knows whether an issue mentions the
 // viewer, and whether a team that is asked for a review has the viewer in it.
 //
@@ -333,14 +340,19 @@ func applyDashItems(in dashInputs, items *ghapi.DashItemsResult, replace bool) (
 	known = true
 	if res.PRErr == nil {
 		res.MyPRs.Items, res.ReviewPRs.Items, res.OtherPRs.Items = slices.Clone(res.MyPRs.Items), slices.Clone(res.ReviewPRs.Items), slices.Clone(res.OtherPRs.Items)
+		res.RepoOpen.Items, res.RepoMerged.Items = slices.Clone(res.RepoOpen.Items), slices.Clone(res.RepoMerged.Items)
 		for _, pr := range items.PRs {
 			if !applyDashPR(&res, pr, viewer, replace) {
+				known = false
+			}
+			if res.HasRepo && !applyDashRepoPR(&res, pr, replace) {
 				known = false
 			}
 		}
 	}
 	if res.IssueErr == nil {
 		res.Assigned.Items, res.Mentioned.Items, res.Authored.Items = slices.Clone(res.Assigned.Items), slices.Clone(res.Mentioned.Items), slices.Clone(res.Authored.Items)
+		res.Unassigned.Items = slices.Clone(res.Unassigned.Items)
 		for _, is := range items.Issues {
 			if !applyDashIssue(&res, is, viewer, replace) {
 				known = false
@@ -351,9 +363,10 @@ func applyDashItems(in dashInputs, items *ghapi.DashItemsResult, replace bool) (
 	return in, known
 }
 
-// applyDashPR puts pr in the one list of an org scope that holds it: mine by
-// the author, review by a request to the viewer, others for the rest, and none
-// when it is not open. It returns false when only a full read can place pr:
+// applyDashPR puts pr in the one search list that holds it: mine by the author,
+// review by a request to the viewer, others for the rest, and none when it is
+// not open. A repository has no others list: applyDashRepoPR does that part. It
+// returns false when only a full read can place pr:
 //   - A team is asked for a review of a pull request of another author. The
 //     pull request then stays in the review list if the search put it there,
 //     and is in the others if not.
@@ -392,6 +405,9 @@ func applyDashPR(res *ghapi.DashResult, pr ghapi.DashPR, viewer string, replace 
 		default:
 			to = &res.OtherPRs
 		}
+		if res.HasRepo && to == &res.OtherPRs {
+			to = nil
+		}
 	}
 	if from == to {
 		if from != nil {
@@ -416,14 +432,59 @@ func applyDashPR(res *ghapi.DashResult, pr ghapi.DashPR, viewer string, replace 
 	return known
 }
 
-// applyDashIssue puts is in the lists of an org scope: assigned and authored by
-// what the issue says, and mentioned only when the search listed it there. It
-// returns false for an open issue: the change may have added a mention of the
-// user or removed one, and only the search finds that. It adds no row to a
-// list that holds one page of more.
+// applyDashRepoPR puts pr in the open or the merged pull requests of a
+// repository. It returns false when only a full read can tell the count or the
+// rows of the open ones: they are one page of more, and pr joins or leaves it.
+//
+// Without replace, the lists come from a later read that did not use the search
+// index, so pr only leaves the open ones, in case that read was behind.
+func applyDashRepoPR(res *ghapi.DashResult, pr ghapi.DashPR, replace bool) (known bool) {
+	same := func(p ghapi.DashPR) bool { return p.Repo == pr.Repo && p.Number == pr.Number }
+	open, merged := &res.RepoOpen, &res.RepoMerged
+	i := slices.IndexFunc(open.Items, same)
+	if !replace && i >= 0 && open.Items[i].UpdatedAt.After(pr.UpdatedAt) {
+		return true
+	}
+	more := open.Total > len(open.Items)
+	if pr.State == "OPEN" {
+		switch {
+		case !replace:
+		case i >= 0:
+			open.Items[i] = pr
+		case more:
+			return false
+		default:
+			open.Total++
+			open.Items = slices.Insert(open.Items, 0, pr)
+		}
+		return true
+	}
+	if i >= 0 {
+		open.Items = slices.Delete(open.Items, i, i+1)
+		open.Total = max(open.Total-1, len(open.Items))
+	}
+	if pr.State == "MERGED" {
+		// A full read leaves out the checks of a merged pull request.
+		pr.NodeID, pr.Rollup, pr.Checks, pr.ChecksTotal, pr.ReviewStatus = "", "", nil, 0, nil
+		if j := slices.IndexFunc(merged.Items, same); j < 0 {
+			merged.Total++
+			merged.Items = slices.Insert(merged.Items, 0, pr)
+		} else if replace {
+			merged.Items[j] = pr
+		}
+	}
+	return !more
+}
+
+// applyDashIssue puts is in the lists of the screen: assigned, authored, and
+// for a repository unassigned by what the issue says, and mentioned only when
+// the search listed it there. It returns false for an open issue: the change
+// may have added a mention of the user or removed one, and only the search
+// finds that. It adds no row to a list that holds one page of more, and returns
+// false when an issue leaves such a list of a repository.
 func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, replace bool) bool {
 	same := func(o ghapi.DashIssue) bool { return o.Repo == is.Repo && o.Number == is.Number }
-	lists := []*ghapi.DashIssueList{&res.Assigned, &res.Mentioned, &res.Authored}
+	lists := []*ghapi.DashIssueList{&res.Assigned, &res.Mentioned, &res.Authored, &res.Unassigned}
 	if !replace {
 		for _, l := range lists {
 			if i := slices.IndexFunc(l.Items, same); i >= 0 && l.Items[i].UpdatedAt.After(is.UpdatedAt) {
@@ -432,6 +493,11 @@ func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, re
 		}
 	}
 	open := is.State == "OPEN"
+	more := res.Unassigned.Total > len(res.Unassigned.Items)
+	listed := slices.ContainsFunc(lists, func(l *ghapi.DashIssueList) bool { return slices.ContainsFunc(l.Items, same) })
+	if res.HasRepo && replace && !open && listed {
+		res.RepoIssues = max(res.RepoIssues-1, 0)
+	}
 	for _, b := range []struct {
 		list *ghapi.DashIssueList
 		// member is whether the issue belongs in the list. sure is false for
@@ -441,6 +507,7 @@ func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, re
 		{&res.Assigned, open && viewer != "" && slices.Contains(is.Assigned, viewer), true},
 		{&res.Mentioned, open, false},
 		{&res.Authored, open && viewer != "" && is.Author == viewer, true},
+		{&res.Unassigned, res.HasRepo && open && len(is.Assigned) == 0, true},
 	} {
 		i := slices.IndexFunc(b.list.Items, same)
 		switch {
@@ -456,5 +523,5 @@ func applyDashIssue(res *ghapi.DashResult, is ghapi.DashIssue, viewer string, re
 			b.list.Items = slices.Insert(b.list.Items, 0, is)
 		}
 	}
-	return !open
+	return !open && !more
 }

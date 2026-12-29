@@ -13,11 +13,14 @@ import (
 	"time"
 )
 
-// ErrNoIssueFeed means that GitHub has no issue feed for the owner: the
+// ErrNoIssueFeed means that GitHub has no issue feed for the scope: the
 // account is a user and not an org, or the token cannot read its issues. Only
 // the first answer of a feed says so. After an answer with items, the same
 // status is a failure that can pass.
-var ErrNoIssueFeed = errors.New("github has no issue feed for this owner")
+//
+// An empty feed of a repository means the same. A repository with issues
+// turned off answers with an empty list, also when it has pull requests.
+var ErrNoIssueFeed = errors.New("github has no issue feed for this scope")
 
 // issueFeedPage is how many items one Poll reads. More than this many changes
 // between two polls are left to the next full read of the caller.
@@ -34,12 +37,13 @@ type FeedItem struct {
 }
 
 // IssueFeed lists the issues and pull requests of an org that the token can
-// see, the most recently updated first. It keeps the ETag of its answer, so a
+// see, or of one repository, the most recently updated first. It keeps the ETag of its answer, so a
 // Poll with no change is one conditional request. GitHub answers that with
 // 304, which does not count against the primary rate limit.
 type IssueFeed struct {
 	Client *Client
 	Org    string
+	Repo   string // owner/name; when set, the feed is of this repository and not of Org
 
 	etag     string
 	answered bool
@@ -48,7 +52,11 @@ type IssueFeed struct {
 // Poll returns the newest page of the feed. changed is false when GitHub
 // answered 304, and items is then nil.
 func (f *IssueFeed) Poll(ctx context.Context) (items []FeedItem, changed bool, err error) {
-	path := fmt.Sprintf("/orgs/%s/issues?filter=all&state=all&sort=updated&direction=desc&per_page=%d", url.PathEscape(f.Org), issueFeedPage)
+	path := "/orgs/" + url.PathEscape(f.Org) + "/issues?filter=all&"
+	if f.Repo != "" {
+		path = "/repos/" + f.Repo + "/issues?"
+	}
+	path += fmt.Sprintf("state=all&sort=updated&direction=desc&per_page=%d", issueFeedPage)
 	resp, err := f.Client.getConditional(ctx, path, f.etag)
 	if err != nil {
 		return nil, false, err
@@ -75,17 +83,26 @@ func (f *IssueFeed) Poll(ctx context.Context) (items []FeedItem, changed bool, e
 		State       string          `json:"state"`
 		UpdatedAt   time.Time       `json:"updated_at"`
 		PullRequest json.RawMessage `json:"pull_request"`
-		Repository  struct {
+		// The feed of an org has the first, and both feeds have the second.
+		Repository struct {
 			FullName string `json:"full_name"`
 		} `json:"repository"`
+		RepositoryURL string `json:"repository_url"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, false, fmt.Errorf("decode issue feed: %w", err)
 	}
+	if f.Repo != "" && len(payload) == 0 {
+		return nil, false, fmt.Errorf("%w (empty)", ErrNoIssueFeed)
+	}
 	items = make([]FeedItem, 0, len(payload))
 	for _, p := range payload {
+		repo := p.Repository.FullName
+		if _, name, ok := strings.Cut(p.RepositoryURL, "/repos/"); ok && repo == "" {
+			repo = name
+		}
 		items = append(items, FeedItem{
-			Repo: p.Repository.FullName, Number: p.Number, NodeID: p.NodeID,
+			Repo: repo, Number: p.Number, NodeID: p.NodeID,
 			PR: len(p.PullRequest) > 0, Open: p.State == "open", UpdatedAt: p.UpdatedAt,
 		})
 	}

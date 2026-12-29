@@ -248,3 +248,26 @@ func TestDashItems(t *testing.T) {
 		t.Errorf("no token: err = %v", err)
 	}
 }
+
+func TestIssueFeed_Repository(t *testing.T) {
+	body := []map[string]any{{"number": 7, "node_id": "PR_7", "state": "open", "updated_at": "2026-11-17T01:00:00Z", "pull_request": map[string]any{"url": "u"}, "repository_url": "https://ghe.example/api/v3/repos/O/r"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := url.Values{"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"50"}}
+		if r.URL.Path != "/repos/o/r/issues" || !reflect.DeepEqual(r.URL.Query(), want) {
+			t.Errorf("request = %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		writeJSON(t, w, body)
+	}))
+	defer srv.Close()
+	f := &IssueFeed{Client: &Client{APIBase: srv.URL, Token: "tok"}, Repo: "o/r"}
+	// The name is GitHub's own, which can differ in case from the one asked.
+	items, _, err := f.Poll(context.Background())
+	if err != nil || len(items) != 1 || items[0].Repo != "O/r" || !items[0].PR {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	// Issues turned off: the feed is empty, whatever pull requests there are.
+	body = []map[string]any{}
+	if _, _, err := f.Poll(context.Background()); !errors.Is(err, ErrNoIssueFeed) {
+		t.Errorf("an empty feed: err = %v, want ErrNoIssueFeed", err)
+	}
+}

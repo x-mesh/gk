@@ -17,7 +17,9 @@ import (
 
 // Auto-refresh period. One refresh sends two GraphQL queries at the same time,
 // which cost 3 points in a repository and for an org or account, so 15 s is
-// at most 720 points an hour of the 5000 a token has. The PR lists that come
+// at most 720 points an hour of the 5000 a token has. The screen of an org
+// asks for changes in between (dash_live.go) and then reads in full only every
+// dashLiveInterval, unless --interval is given. The PR lists that come
 // from a search follow the search index, which lags behind GitHub; the open and
 // merged lists of a repository read the pull requests directly. The slow
 // reads (dashSlowParts) cost 1 point each for the activity counts and 13 for
@@ -31,6 +33,7 @@ const (
 type dashResultMsg struct {
 	seq  int
 	snap dashSnapshot
+	in   *dashInputs // what built snap; nil when the read does not return it
 	err  error
 }
 
@@ -49,11 +52,17 @@ type dashTickMsg struct{ gen int }
 type dashClockMsg struct{}
 
 type dashTUI struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	fetch    func(context.Context) (dashSnapshot, error)
+	ctx    context.Context
+	cancel context.CancelFunc
+	fetch  func(context.Context) (dashSnapshot, error)
+	// read is fetch that also returns the inputs of the snapshot. The screen
+	// of an org needs them to change rows between two reads.
+	read     func(context.Context) (dashSnapshot, *dashInputs, error)
 	now      func() time.Time
 	interval time.Duration
+	// intervalSet says that --interval was given: the full read then keeps
+	// that period while the probe works too.
+	intervalSet bool
 
 	watch     bool
 	gen       int
@@ -62,6 +71,21 @@ type dashTUI struct {
 	inFlight  bool
 	seq       int
 	lastFetch time.Time // when the last read finished
+	fetchFrom time.Time // when the last read started
+
+	// live asks GitHub for changes between two full reads; nil without it.
+	live       *dashLive
+	probeEvery time.Duration
+	probeGen   int
+	probing    bool
+	probeFails int   // failed probes in a row
+	probeErr   error // of the last probe
+	// probeLimitUntil is the rate limit a probe hit, kept apart from
+	// limitUntil for the reason slowLimitUntil is.
+	probeLimitUntil time.Time
+	in              *dashInputs  // of the snapshot on the screen; nil when it cannot be rebuilt
+	recent          []dashRecent // direct reads that a full read may not show yet
+	refetch         bool         // a change needs a full read after the one in flight
 
 	// The slow reads run apart from the main read, so the screen shows the
 	// PRs and issues first and fills each block when its read ends.
@@ -91,7 +115,7 @@ func newDashTUI(ctx context.Context, fetch func(context.Context) (dashSnapshot, 
 }
 
 func (m *dashTUI) Init() tea.Cmd {
-	return tea.Batch(m.startFetch(), m.startParts(true), dashClock())
+	return tea.Batch(m.startFetch(), m.startParts(true), dashClock(), m.startProbes())
 }
 
 // startParts starts the slow reads that are due: every one with force, and
@@ -136,8 +160,13 @@ func dashClock() tea.Cmd {
 func (m *dashTUI) startFetch() tea.Cmd {
 	m.seq++
 	m.inFlight = true
-	seq, ctx, fetch := m.seq, m.ctx, m.fetch
+	m.fetchFrom = m.now()
+	seq, ctx, fetch, read := m.seq, m.ctx, m.fetch, m.read
 	return func() tea.Msg {
+		if read != nil {
+			snap, in, err := read(ctx)
+			return dashResultMsg{seq: seq, snap: snap, in: in, err: err}
+		}
 		snap, err := fetch(ctx)
 		return dashResultMsg{seq: seq, snap: snap, err: err}
 	}
@@ -180,13 +209,16 @@ func (m *dashTUI) save() tea.Cmd {
 
 func (m *dashTUI) limited() bool { return m.now().Before(m.limitEnd()) }
 
-// limitEnd is the later end of the main read's and the slow reads' rate
-// limits.
+// limitEnd is the latest end of the rate limits of the main read, the slow
+// reads, and the probe.
 func (m *dashTUI) limitEnd() time.Time {
-	if m.slowLimitUntil.After(m.limitUntil) {
-		return m.slowLimitUntil
+	end := m.limitUntil
+	for _, t := range []time.Time{m.slowLimitUntil, m.probeLimitUntil} {
+		if t.After(end) {
+			end = t
+		}
 	}
-	return m.limitUntil
+	return end
 }
 
 func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -205,6 +237,12 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.limitUntil = rl.Reset
 			}
 		} else {
+			m.in = msg.in
+			if msg.in != nil {
+				if in, changed := m.withRecent(*msg.in); changed {
+					m.in, msg.snap = &in, buildDashSnapshot(in)
+				}
+			}
 			for _, p := range m.parts {
 				p.apply(&msg.snap)
 			}
@@ -214,9 +252,29 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		save := m.save()
 		if m.watch && !m.scheduled {
-			return m, tea.Batch(m.schedule(m.interval), save)
+			// A failed read is tried again at the plain interval, and so is one
+			// that a change came during: the change is not in it for sure.
+			next := m.fullInterval()
+			if m.refetch || msg.err != nil {
+				next = m.interval
+			}
+			m.refetch = false
+			return m, tea.Batch(m.schedule(next), save)
 		}
 		return m, save
+
+	case dashProbeTickMsg:
+		if msg.gen != m.probeGen || !m.watch || m.live == nil {
+			return m, nil
+		}
+		next := tea.Tick(m.probeEvery, func(time.Time) tea.Msg { return dashProbeTickMsg{gen: msg.gen} })
+		if m.probing || m.limited() {
+			return m, next
+		}
+		return m, tea.Batch(next, m.startProbe())
+
+	case dashProbeMsg:
+		return m, m.probed(msg)
 
 	case dashPartMsg:
 		p := m.parts[msg.part]
@@ -271,6 +329,7 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.inFlight || m.limited() {
 				return m, nil
 			}
+			m.refetch = false
 			// The result schedules the next tick, so drop the pending one.
 			m.gen++
 			m.scheduled = false
@@ -298,14 +357,19 @@ func (m *dashTUI) toggleWatch() tea.Cmd {
 	m.watch = !m.watch
 	m.gen++
 	m.scheduled = false
-	if !m.watch || m.inFlight {
+	if !m.watch {
+		m.probeGen++
 		return nil
 	}
-	elapsed := m.now().Sub(m.lastFetch)
-	if elapsed >= m.interval && !m.limited() {
-		return tea.Batch(m.startFetch(), m.startParts(false))
+	probes := m.startProbes()
+	if m.inFlight {
+		return probes
 	}
-	return m.schedule(m.interval - elapsed)
+	elapsed := m.now().Sub(m.lastFetch)
+	if elapsed >= m.fullInterval() && !m.limited() {
+		return tea.Batch(m.startFetch(), m.startParts(false), probes)
+	}
+	return tea.Batch(m.schedule(m.fullInterval()-elapsed), probes)
 }
 
 func (m *dashTUI) render() {
@@ -352,11 +416,16 @@ func (m *dashTUI) jumpSection(dir int) {
 
 func (m *dashTUI) status() string {
 	var watch string
+	next := max(int(m.nextAt.Sub(m.now()).Round(time.Second)/time.Second), 0)
 	switch {
 	case !m.watch:
 		watch = cellFaint("○ auto-refresh off (w)")
+	case m.liveWorks() && m.scheduled:
+		watch = cellGreen("●") + fmt.Sprintf(" live · checks every %s · full refresh in %ds", m.probeEvery, next)
+	case m.liveWorks():
+		watch = cellGreen("●") + fmt.Sprintf(" live · checks every %s", m.probeEvery)
 	case m.scheduled:
-		watch = cellGreen("●") + fmt.Sprintf(" auto-refresh on · next in %ds", max(int(m.nextAt.Sub(m.now()).Round(time.Second)/time.Second), 0))
+		watch = cellGreen("●") + fmt.Sprintf(" auto-refresh on · next in %ds", next)
 	default:
 		watch = cellGreen("●") + " auto-refresh on"
 	}
@@ -368,6 +437,8 @@ func (m *dashTUI) status() string {
 		state = cellYellow("⏸ rate limited · retry at " + m.limitEnd().Local().Format("15:04:05"))
 	case m.err != nil:
 		state = cellRed("⚠ refresh failed: "+m.err.Error()) + cellFaint(" · last success "+dashClockTime(m.lastOK))
+	case m.watch && m.live != nil && m.probeErr != nil:
+		state = cellYellow("⚠ live check failed: " + m.probeErr.Error())
 	}
 	if state != "" {
 		watch += "  " + state
@@ -399,15 +470,196 @@ func (m *dashTUI) View() string {
 func newDashScreen(ctx context.Context, env dashEnv, interval time.Duration, watch bool) *dashTUI {
 	env.deferSlow = true
 	m := newDashTUI(ctx, func(ctx context.Context) (dashSnapshot, error) { return collectDash(ctx, env) }, interval, watch)
+	m.read = func(ctx context.Context) (dashSnapshot, *dashInputs, error) { return collectDashRead(ctx, env) }
 	m.memo = env.memo
 	m.parts = dashSlowParts(env, func() time.Time { return m.now() })
 	return m
 }
 
-func runDashTUI(ctx context.Context, env dashEnv, interval time.Duration, watch bool) error {
-	m := newDashScreen(ctx, env, interval, watch)
+// dashScreenOpts is how the screen refreshes. probe 0 turns the probe off.
+type dashScreenOpts struct {
+	interval    time.Duration
+	intervalSet bool
+	probe       time.Duration
+	watch       bool
+}
+
+func runDashTUI(ctx context.Context, env dashEnv, opts dashScreenOpts) error {
+	m := newDashScreen(ctx, env, opts.interval, opts.watch)
+	m.intervalSet = opts.intervalSet
+	m.goLive(env, opts.probe)
 	m.openSaved(openDashCache(ctx, env), env.prefix)
 	defer m.cancel()
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err
+}
+
+// goLive turns the probe on for an org. An account and a repository have no
+// issue feed to ask, and keep the plain auto-refresh.
+func (m *dashTUI) goLive(env dashEnv, every time.Duration) {
+	org, ok := strings.CutPrefix(env.prefix, "org:")
+	if !ok || every <= 0 {
+		return
+	}
+	m.probeEvery = every
+	m.live = &dashLive{
+		client: env.client, feed: &ghapi.IssueFeed{Client: env.client, Org: org},
+		reviewContext: env.reviewContext, now: func() time.Time { return m.now() },
+	}
+}
+
+// liveWorks says that the probe shows the changes now.
+func (m *dashTUI) liveWorks() bool {
+	return m.live != nil && m.probeFails < dashProbeFailLimit
+}
+
+// fullInterval is the period of the full read: the plain interval, or the
+// longer live one while the probe shows the changes in between.
+func (m *dashTUI) fullInterval() time.Duration {
+	if m.intervalSet || m.live == nil || m.probeFails >= dashProbeFailLimit || !m.headsCovered() {
+		return m.interval
+	}
+	return max(m.interval, dashLiveInterval)
+}
+
+// headsCovered says that the probe asks about the checks of each pull request
+// on the screen at least once in an interval, as the plain auto-refresh reads
+// them. It does not while some pull requests have checks in progress and
+// others do not, because the probe asks about those in progress first, or
+// with more pull requests than an interval has probes for.
+func (m *dashTUI) headsCovered() bool {
+	if m.in == nil {
+		return true
+	}
+	heads := dashWatchOf(m.in.Res, m.now()).heads
+	active := 0
+	for _, h := range heads {
+		if h.active {
+			active++
+		}
+	}
+	if active > 0 && active < len(heads) {
+		return false
+	}
+	return time.Duration(2*len(heads))*m.probeEvery <= m.interval
+}
+
+// startProbes starts the probe loop of the current watch generation with a
+// first probe.
+func (m *dashTUI) startProbes() tea.Cmd {
+	if m.live == nil || !m.watch {
+		return nil
+	}
+	m.probeGen++
+	gen := m.probeGen
+	tick := tea.Tick(m.probeEvery, func(time.Time) tea.Msg { return dashProbeTickMsg{gen: gen} })
+	if m.probing || m.limited() {
+		return tick
+	}
+	return tea.Batch(tick, m.startProbe())
+}
+
+// startProbe starts one probe. Callers have checked that none is in flight.
+func (m *dashTUI) startProbe() tea.Cmd {
+	m.probing = true
+	var w dashWatch
+	if m.in != nil {
+		w = dashWatchOf(m.in.Res, m.now())
+	}
+	ctx, live := m.ctx, m.live
+	return func() tea.Msg { return live.probe(ctx, w) }
+}
+
+// probed takes the end of a probe: it shows the items that changed and asks
+// for a full read when they do not show the whole change.
+func (m *dashTUI) probed(msg dashProbeMsg) tea.Cmd {
+	m.probing = false
+	if m.live == nil {
+		return nil
+	}
+	var cmds []tea.Cmd
+	m.probeErr = msg.err
+	var rl *ghapi.RateLimitError
+	switch {
+	case msg.err == nil:
+		m.probeFails = 0
+	case errors.Is(msg.err, ghapi.ErrNoIssueFeed):
+		// Not an org after all, or no access: the plain auto-refresh stays.
+		m.live, m.probeErr = nil, nil
+		cmds = append(cmds, m.fullWithin(m.interval))
+	case errors.As(msg.err, &rl):
+		m.probeLimitUntil = rl.Reset
+		// Ask half as often from now on: the limit is GitHub's answer to the
+		// pace of the probe's requests.
+		if msg.slow {
+			m.probeEvery = min(m.probeEvery*2, dashProbeMax)
+		}
+	default:
+		m.probeFails++
+		if m.probeFails == dashProbeFailLimit {
+			cmds = append(cmds, m.fullWithin(m.interval))
+		}
+	}
+	needFull := msg.needFull
+	if msg.items != nil {
+		m.recent = append(m.recent, dashRecent{at: msg.at, items: msg.items})
+		if m.in != nil {
+			in, known := applyDashItems(*m.in, msg.items, true)
+			in.Now = m.now()
+			needFull = needFull || !known
+			snap := buildDashSnapshot(in)
+			for _, p := range m.parts {
+				p.apply(&snap)
+			}
+			m.in, m.snap = &in, &snap
+			m.render()
+			cmds = append(cmds, m.save())
+			if !m.headsCovered() {
+				cmds = append(cmds, m.fullWithin(0))
+			}
+		}
+	}
+	if needFull {
+		cmds = append(cmds, m.fullWithin(dashReconcileDelay))
+	}
+	return tea.Batch(cmds...)
+}
+
+// fullWithin pulls the next full read forward to d from now, but no closer to
+// the last one than the plain interval: a busy org then costs what the plain
+// auto-refresh does.
+func (m *dashTUI) fullWithin(d time.Duration) tea.Cmd {
+	if !m.watch {
+		return nil
+	}
+	if m.inFlight {
+		m.refetch = true
+		return nil
+	}
+	at := m.now().Add(d)
+	if earliest := m.lastFetch.Add(m.interval); earliest.After(at) {
+		at = earliest
+	}
+	if m.scheduled && !m.nextAt.After(at) {
+		return nil
+	}
+	m.gen++
+	return m.schedule(at.Sub(m.now()))
+}
+
+// withRecent applies the direct reads of the last dashRecentAge to the inputs
+// of a full read. A direct read from after the start of the full read is newer
+// than it. An older one only corrects where its items are listed.
+func (m *dashTUI) withRecent(in dashInputs) (dashInputs, bool) {
+	keep := m.recent[:0]
+	for _, r := range m.recent {
+		if m.now().Sub(r.at) < dashRecentAge {
+			keep = append(keep, r)
+		}
+	}
+	m.recent = keep
+	for _, r := range m.recent {
+		in, _ = applyDashItems(in, r.items, r.at.After(m.fetchFrom))
+	}
+	return in, len(m.recent) > 0
 }

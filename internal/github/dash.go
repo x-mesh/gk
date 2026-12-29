@@ -72,6 +72,7 @@ type DashCheck struct {
 
 // DashPR is one pull request with the fields the dashboard needs.
 type DashPR struct {
+	NodeID         string // GraphQL node ID; "" for a merged PR of a repository
 	Number         int
 	Title          string
 	URL            string
@@ -92,6 +93,12 @@ type DashPR struct {
 	ChecksTotal    int
 	ClosingIssues  []int
 	ReviewStatus   *DashCheck // the status named by DashQuery.ReviewContext; nil when unset or absent
+	// ReviewRequested lists the users asked for a review, and TeamReview says
+	// that a review is also asked of a team, or of more reviewers than were
+	// read. Only DashItems reads them: the searches select the pull requests
+	// by the request, and only they match a team to the viewer.
+	ReviewRequested []string
+	TeamReview      bool
 }
 
 // DashLinkedPR is a pull request that references an issue.
@@ -111,6 +118,10 @@ type DashIssue struct {
 	UpdatedAt time.Time
 	Assignees int
 	LinkedPRs []DashLinkedPR
+	// State (OPEN | CLOSED) and Assigned (the logins) are read by DashItems
+	// only: the searches return open issues and select them by assignee.
+	State    string
+	Assigned []string
 }
 
 // DashPRList is one PR block: Total is GitHub's count and Items holds at most
@@ -149,7 +160,7 @@ type DashResult struct {
 }
 
 const dashPRFragment = `fragment DashPR on PullRequest {
-  number title url isDraft state headRefName headRefOid baseRefName baseRefOid isCrossRepository reviewDecision updatedAt
+  id number title url isDraft state headRefName headRefOid baseRefName baseRefOid isCrossRepository reviewDecision updatedAt
   mergeCommit { oid }
   repository { nameWithOwner }
   author { login }
@@ -409,6 +420,7 @@ type dashRepoName struct {
 }
 
 type dashPRNode struct {
+	ID          string `json:"id"`
 	Number      int    `json:"number"`
 	Title       string `json:"title"`
 	URL         string `json:"url"`
@@ -465,7 +477,7 @@ type dashPRNode struct {
 
 func (n dashPRNode) pr() DashPR {
 	p := DashPR{
-		Number: n.Number, Title: n.Title, URL: n.URL, Repo: n.Repository.NameWithOwner,
+		NodeID: n.ID, Number: n.Number, Title: n.Title, URL: n.URL, Repo: n.Repository.NameWithOwner,
 		Draft: n.IsDraft, State: n.State, HeadRef: n.HeadRefName, HeadOID: n.HeadRefOid,
 		BaseRef: n.BaseRefName, BaseOID: n.BaseRefOid, CrossRepo: n.IsCrossRepository,
 		ReviewDecision: n.ReviewDecision, UpdatedAt: n.UpdatedAt,
@@ -557,22 +569,25 @@ type dashIssueConn struct {
 func (c dashIssueConn) issueList() DashIssueList {
 	l := DashIssueList{Total: max(c.IssueCount, c.TotalCount)}
 	for _, n := range c.Nodes {
-		if n.Number == 0 {
-			continue
+		if n.Number != 0 {
+			l.Items = append(l.Items, n.issue())
 		}
-		is := DashIssue{
-			Number: n.Number, Title: n.Title, URL: n.URL, Repo: n.Repository.NameWithOwner,
-			UpdatedAt: n.UpdatedAt, Assignees: n.Assignees.TotalCount,
-		}
-		if n.Author != nil {
-			is.Author = n.Author.Login
-		}
-		for _, p := range n.ClosedBy.Nodes {
-			is.LinkedPRs = append(is.LinkedPRs, DashLinkedPR{Number: p.Number, State: p.State, Merged: p.Merged})
-		}
-		l.Items = append(l.Items, is)
 	}
 	return l
+}
+
+func (n dashIssueNode) issue() DashIssue {
+	is := DashIssue{
+		Number: n.Number, Title: n.Title, URL: n.URL, Repo: n.Repository.NameWithOwner,
+		UpdatedAt: n.UpdatedAt, Assignees: n.Assignees.TotalCount,
+	}
+	if n.Author != nil {
+		is.Author = n.Author.Login
+	}
+	for _, p := range n.ClosedBy.Nodes {
+		is.LinkedPRs = append(is.LinkedPRs, DashLinkedPR{Number: p.Number, State: p.State, Merged: p.Merged})
+	}
+	return is
 }
 
 type dashIssueData struct {

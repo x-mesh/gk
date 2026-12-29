@@ -12,16 +12,11 @@ jobs:
   test:
     strategy:
       matrix:
-        # macOS runs on pushes to main and develop only. On a PR it waited
-        # about 5 minutes for a runner and took 9-10 minutes more, against
-        # 3.5 for ubuntu, so it set the PR's wait on its own.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
+        # macOS has its own workflow: macos.yml.
+        os: [ubuntu-latest]
         # Matrix must satisfy the `go 1.25.0` directive in go.mod.
         go: ['1.25']
     runs-on: ${{ matrix.os }}
-    # GitHub sometimes has no macOS arm64 runner for 15 minutes and cancels
-    # the job before a step runs. That must not mark main or develop red.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6

@@ -923,8 +923,6 @@ func shipHasPreflightStep(cfg *config.Config, command string) bool {
 	return false
 }
 
-var shipReleaseSubjectRE = regexp.MustCompile(`^release: v\d+\.\d+\.\d+\S*$`)
-
 func runShipCommitLint(ctx context.Context, r git.Runner, cfg *config.Config, plan shipPlan) error {
 	rangeSpec := "HEAD"
 	if plan.LatestTag != "" && plan.LatestTag != "v0.0.0" {
@@ -950,6 +948,7 @@ func runShipCommitLint(ctx context.Context, r git.Runner, cfg *config.Config, pl
 		ScopeRequired:    cfg.Commit.ScopeRequired,
 		MaxSubjectLength: cfg.Commit.MaxSubjectLength,
 	}
+	resume := readShipResume(ctx, r)
 	fails := 0
 	var first string
 	for _, rec := range strings.Split(strings.TrimRight(string(stdout), "\x1e\n"), "\x1e") {
@@ -967,7 +966,7 @@ func runShipCommitLint(ctx context.Context, r git.Runner, cfg *config.Config, pl
 		}
 		// The commit of a release that was prepared and not published. ship
 		// wrote it, and "release" is not a type that a config has to allow.
-		if shipReleaseSubjectRE.MatchString(strings.TrimSpace(parts[1])) {
+		if resume.wrote(parts[1]) {
 			continue
 		}
 		issues := commitlint.Lint(commitlint.Parse(parts[1]), rules)

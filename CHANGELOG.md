@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.0] - 2026-12-30
+
 ### Added
 
 - `gk ship` continues after a failed push. Run it again, and it publishes the release commit that it made: it creates the tag again if the tag is gone, and does the same pushes as a first run, without a second preflight. Before, the second run did not know about the first. It ran the full preflight again, and it wrote a second section for the same version in `CHANGELOG.md`. The plan shows a `Resume:` line, and the `--json` plan has `"resume": true`. ship continues only while HEAD is that commit. A run on another branch, or with another version or bump, stops with the error code `ship-release-pending`.

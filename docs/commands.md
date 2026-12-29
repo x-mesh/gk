@@ -4851,8 +4851,8 @@ If GitHub has more items, the section header shows the shown count.
 | `--org [name]` | (current repo) | Read a whole org or account. The branch column, the `unassigned` rows, and the forecast are not shown. The unreleased section is a summary for each repository |
 | `--fetch` | false | Run `git fetch` one time before the forecast. This updates the remote-tracking branches. Without it, gk dash makes no git network call |
 | `--watch` | true | Open the screen with auto-refresh on. `--watch=false` opens it with auto-refresh off |
-| `--interval <d>` | `15s` | Auto-refresh period on the screen. The minimum is `15s`. With `--org` and without this flag, the period is one minute while the live checks cover every PR on the screen |
-| `--probe <d>` | `1s` | With `--org`, how often the screen asks GitHub for changes. The minimum is `1s`. `0` turns the live checks off |
+| `--interval <d>` | `15s` | Auto-refresh period on the screen. The minimum is `15s`. Without this flag, the period is one minute while the live checks cover every PR on the screen |
+| `--probe <d>` | `1s` | How often the screen asks GitHub for changes. The minimum is `1s`. `0` turns the live checks off |
 | `--json` | false | Print one snapshot as JSON |
 
 #### Screen
@@ -4864,10 +4864,10 @@ The header marks this result `saved` and shows its time until GitHub answers.
 Auto-refresh is on: the screen reads again at each `--interval`.
 Press `w` to turn it off.
 One refresh costs 3 GraphQL points, in a repository and with `--org`.
-With the default interval, that is at most 720 points of the 5000 points that a token has for each hour.
+At one refresh every 15 s, that is at most 720 points of the 5000 points that a token has for each hour.
 
-With `--org`, the screen is live, and the header shows `live`.
-Every `--probe`, the screen asks GitHub whether a PR or an issue of the org changed.
+In a repository and with `--org`, the screen is live, and the header shows `live`.
+Every `--probe`, the screen asks GitHub whether a PR or an issue of the repository or the org changed.
 On every second check, it also asks about the checks of one PR on the screen. PRs with checks in progress go first and take turns. With no checks in progress, all PRs take turns.
 These are conditional requests. While nothing changed, GitHub answers `304`, and the request costs no rate-limit points.
 One screen sends at most about 120 of these requests in a minute.
@@ -4876,20 +4876,23 @@ When something changed, the screen reads those PRs and issues directly, and does
 The screen makes at most 10 of these reads at once, and then one more every 10 s, which is at most 370 points in an hour. A change past that shows with the next full read.
 A list that has more items than the 20 that it shows gets no new row from these reads. The row shows with the next full read.
 
-The screen still reads everything. This full read runs every minute. With no change in the org, that is at most 180 points for each hour.
+The screen still reads everything. This full read runs every minute. With no change, that is at most 180 points for each hour.
 The full read runs every 15 s, as it does without the live checks, in these cases:
 
 - Some PRs on the screen have checks in progress and others do not. The live checks then ask only about the PRs with checks in progress.
 - More than 7 open PRs are on the screen, with the default `--probe`. That is more than the live checks ask about in 15 s.
 - A change needs the full read to show in the right place, such as a change in an open issue, which can add or remove a mention of you, or a review request to a team. The full read then starts 3 s after the change, and not earlier than 15 s after the last full read.
+- In a repository, an item that is not on the screen closed, or was changed after it closed. It can change the counts.
 - Three checks in a row failed. The header shows the error.
 
-In an org that changes all the time, the full read so runs every 15 s. With the direct reads, the screen then uses at most 1090 points in an hour, and without the live checks it uses at most 720.
+In a repository or an org that changes all the time, the full read so runs every 15 s. With the direct reads, the screen then uses at most 1090 points in an hour, and without the live checks it uses at most 720.
 With `--interval`, the full read runs at that period in every case.
 
 In measurements, GitHub's API showed a change from 1 s to 15 s after the time that GitHub gives for the change (`updated_at`). The live checks cannot shorten that.
 If GitHub rate-limits the live checks, they stop until the reset time and then run half as often. Until then the full read runs every 15 s.
-An account that is not an org has no such checks. `--probe 0` turns them off.
+In a repository, the screen reads the local branches, the worktrees, the unreleased PRs, and the forecast every 15 s, or at each `--interval`, and also after a PR changed. This sends nothing to GitHub.
+
+An account that is not an org has no live checks. A repository with issues turned off has none, because GitHub then lists no changes for it. `--probe 0` turns the live checks off.
 
 | Key | Action |
 |-----|--------|

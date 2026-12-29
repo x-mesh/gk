@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,6 +209,7 @@ type dashInputs struct {
 	Forecast      []dashForecastGroup
 	Unreleased    []dashUnreleasedGroup
 	Commits       *dashSeriesJSON // the repository's commits by day; nil for an org scope
+	LocalNotes    []string        // of the reads that fill the four fields above
 	ReviewContext string
 }
 
@@ -221,7 +223,7 @@ func forecastInputs(res *ghapi.DashResult) []dashForecastPR {
 }
 
 func buildDashSnapshot(in dashInputs) dashSnapshot {
-	snap := dashSnapshot{Scope: in.Scope, FetchedAt: in.Now, Notes: append([]string(nil), in.Res.Notes...)}
+	snap := dashSnapshot{Scope: in.Scope, FetchedAt: in.Now, Notes: slices.Concat(in.Res.Notes, in.LocalNotes)}
 	snap.Activity = &dashActivityJSON{Since: dashDayRanges(in.Now, dashActivityDays)[0].Start, Commits: in.Commits}
 	snap.PRs = buildPRSection(in)
 	snap.Issues = buildIssueSection(in)

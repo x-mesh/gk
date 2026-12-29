@@ -51,12 +51,19 @@ type dashTickMsg struct{ gen int }
 
 type dashClockMsg struct{}
 
+// dashLocalMsg is the end of a read of the local repository alone. seq is the
+// full read whose GitHub data it used.
+type dashLocalMsg struct {
+	seq int
+	in  dashInputs
+}
+
 type dashTUI struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	fetch  func(context.Context) (dashSnapshot, error)
-	// read is fetch that also returns the inputs of the snapshot. The screen
-	// of an org needs them to change rows between two reads.
+	// read is fetch that also returns the inputs of the snapshot. A live
+	// screen needs them to change rows between two reads.
 	read     func(context.Context) (dashSnapshot, *dashInputs, error)
 	now      func() time.Time
 	interval time.Duration
@@ -91,6 +98,15 @@ type dashTUI struct {
 	in               *dashInputs  // of the snapshot on the screen; nil when it cannot be rebuilt
 	recent           []dashRecent // direct reads that a full read may not show yet
 	refetch          bool         // a change needs a full read after the one in flight
+
+	// reread reads the local repository again for the inputs on the screen. The
+	// full read of a live repository screen runs every minute, and this keeps
+	// the branches, the worktrees, and the forecast at the plain interval. It
+	// is nil on a screen with no local part.
+	reread        func(context.Context, dashInputs) dashInputs
+	localInFlight bool
+	localAgain    bool // a pull request changed during the local read in flight
+	localAt       time.Time
 
 	// The slow reads run apart from the main read, so the screen shows the
 	// PRs and issues first and fills each block when its read ends.
@@ -234,6 +250,7 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.inFlight = false
 		m.lastFetch = m.now()
+		var local tea.Cmd
 		if msg.err != nil {
 			// Keep the last snapshot; the header says what failed.
 			m.err = msg.err
@@ -242,10 +259,13 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.limitUntil = rl.Reset
 			}
 		} else {
-			m.in = msg.in
+			m.in, m.localAt = msg.in, m.now()
 			if msg.in != nil {
 				if in, changed := m.withRecent(*msg.in); changed {
 					m.in, msg.snap = &in, buildDashSnapshot(in)
+					// The read has the local state for the pull requests as they
+					// were before these direct reads.
+					local = m.startLocal()
 				}
 			}
 			for _, p := range m.parts {
@@ -264,9 +284,9 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				next = m.interval
 			}
 			m.refetch = false
-			return m, tea.Batch(m.schedule(next), save)
+			return m, tea.Batch(m.schedule(next), save, local)
 		}
-		return m, save
+		return m, tea.Batch(save, local)
 
 	case dashProbeTickMsg:
 		if msg.gen != m.probeGen || !m.watch || m.live == nil {
@@ -315,7 +335,27 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.startFetch(), m.startParts(false))
 
 	case dashClockMsg:
+		if m.watch && m.live != nil && m.now().Sub(m.localAt) >= m.interval {
+			return m, tea.Batch(dashClock(), m.startLocal())
+		}
 		return m, dashClock()
+
+	case dashLocalMsg:
+		m.localInFlight = false
+		m.localAt = m.now()
+		again := m.localAgain
+		m.localAgain = false
+		// A full read that ended in between read the local repository too.
+		if msg.seq != m.seq || m.in == nil || m.ctx.Err() != nil {
+			return m, nil
+		}
+		in := *m.in
+		in.Local, in.Forecast, in.Unreleased, in.Commits, in.LocalNotes = msg.in.Local, msg.in.Forecast, msg.in.Unreleased, msg.in.Commits, msg.in.LocalNotes
+		cmd := m.show(in)
+		if again {
+			return m, tea.Batch(cmd, m.startLocal())
+		}
+		return m, cmd
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -501,16 +541,22 @@ func runDashTUI(ctx context.Context, env dashEnv, opts dashScreenOpts) error {
 	return err
 }
 
-// goLive turns the probe on for an org. An account and a repository have no
-// issue feed to ask, and keep the plain auto-refresh.
+// goLive turns the probe on for an org or a repository. An account has no
+// issue feed to ask, and keeps the plain auto-refresh.
 func (m *dashTUI) goLive(env dashEnv, every time.Duration) {
-	org, ok := strings.CutPrefix(env.prefix, "org:")
-	if !ok || every <= 0 {
+	org, isOrg := strings.CutPrefix(env.prefix, "org:")
+	repo, isRepo := strings.CutPrefix(env.prefix, "repo:")
+	if (!isOrg && !isRepo) || every <= 0 {
 		return
+	}
+	feed := &ghapi.IssueFeed{Client: env.client, Org: org}
+	if isRepo {
+		feed = &ghapi.IssueFeed{Client: env.client, Repo: repo}
+		m.reread = func(ctx context.Context, in dashInputs) dashInputs { return rereadDashLocal(ctx, env, in) }
 	}
 	m.probeEvery = every
 	m.live = &dashLive{
-		client: env.client, feed: &ghapi.IssueFeed{Client: env.client, Org: org},
+		client: env.client, feed: feed,
 		reviewContext: env.reviewContext, now: func() time.Time { return m.now() },
 	}
 }
@@ -595,7 +641,8 @@ func (m *dashTUI) probed(msg dashProbeMsg) tea.Cmd {
 	case msg.err == nil:
 		m.probeFails = 0
 	case errors.Is(msg.err, ghapi.ErrNoIssueFeed):
-		// Not an org after all, or no access: the plain auto-refresh stays.
+		// Not an org after all, no access, or a repository with issues turned
+		// off: the plain auto-refresh stays.
 		m.live, m.probeErr = nil, nil
 		cmds = append(cmds, m.fullWithin(m.interval))
 	case errors.As(msg.err, &rl) && msg.slow:
@@ -619,13 +666,12 @@ func (m *dashTUI) probed(msg dashProbeMsg) tea.Cmd {
 			in, known := applyDashItems(*m.in, msg.items, true)
 			in.Now = m.now()
 			needFull = needFull || !known
-			snap := buildDashSnapshot(in)
-			for _, p := range m.parts {
-				p.apply(&snap)
+			cmds = append(cmds, m.show(in))
+			// A push or a merge changes the forecast, the branches of a row, and
+			// the unreleased pull requests.
+			if len(msg.items.PRs) > 0 {
+				cmds = append(cmds, m.startLocal())
 			}
-			m.in, m.snap = &in, &snap
-			m.render()
-			cmds = append(cmds, m.save())
 			if !m.headsCovered() {
 				cmds = append(cmds, m.fullWithin(0))
 			}
@@ -635,6 +681,32 @@ func (m *dashTUI) probed(msg dashProbeMsg) tea.Cmd {
 		cmds = append(cmds, m.fullWithin(dashReconcileDelay))
 	}
 	return tea.Batch(cmds...)
+}
+
+// show puts the snapshot of in on the screen.
+func (m *dashTUI) show(in dashInputs) tea.Cmd {
+	snap := buildDashSnapshot(in)
+	for _, p := range m.parts {
+		p.apply(&snap)
+	}
+	m.in, m.snap = &in, &snap
+	m.render()
+	return m.save()
+}
+
+// startLocal starts a read of the local repository, or asks for one more when
+// one is in flight. A full read in flight does the same work.
+func (m *dashTUI) startLocal() tea.Cmd {
+	if m.reread == nil || m.in == nil || !m.in.Res.HasRepo || m.inFlight {
+		return nil
+	}
+	if m.localInFlight {
+		m.localAgain = true
+		return nil
+	}
+	m.localInFlight = true
+	seq, ctx, reread, in := m.seq, m.ctx, m.reread, *m.in
+	return func() tea.Msg { return dashLocalMsg{seq: seq, in: reread(ctx, in)} }
 }
 
 // fullWithin pulls the next full read forward to d from now, but no closer to

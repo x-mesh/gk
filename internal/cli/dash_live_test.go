@@ -231,6 +231,7 @@ type liveFake struct {
 	searchPR []any          // the nodes that the search lists as others
 	asked    [][]string     // the IDs of each direct read
 	gets     map[string]int // GET requests by path
+	repo     map[string]any // the repository block of the searches, for a repo: scope
 	left     int            // GraphQL points left
 	limitGQL bool
 }
@@ -257,7 +258,7 @@ func (f *liveFake) server(t *testing.T) *httptest.Server {
 				w.WriteHeader(f.feedCode)
 			case r.URL.Path == "/orgs/o/issues" && f.feedCode != 0:
 				w.WriteHeader(f.feedCode)
-			case r.URL.Path == "/orgs/o/issues":
+			case r.URL.Path == "/orgs/o/issues", r.URL.Path == "/repos/o/r/issues":
 				if !conditional(f.feedETag) {
 					writeDashJSON(t, w, f.feed)
 				}
@@ -302,11 +303,11 @@ func (f *liveFake) server(t *testing.T) *httptest.Server {
 				"mine":   map[string]any{"issueCount": 0, "nodes": []any{}},
 				"review": map[string]any{"issueCount": 0, "nodes": []any{}},
 				"others": map[string]any{"issueCount": len(f.searchPR), "nodes": append([]any{}, f.searchPR...)},
-				"viewer": map[string]any{"login": "me"},
+				"viewer": map[string]any{"login": "me"}, "repository": f.repo,
 			}})
 		default:
 			empty := map[string]any{"issueCount": 0, "nodes": []any{}}
-			writeDashJSON(t, w, map[string]any{"data": map[string]any{"assigned": empty, "mentioned": empty, "authored": empty}})
+			writeDashJSON(t, w, map[string]any{"data": map[string]any{"assigned": empty, "mentioned": empty, "authored": empty, "repository": f.repo}})
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -1121,8 +1122,8 @@ func TestDashLive_WatchOffStopsTheProbe(t *testing.T) {
 }
 
 // Only an org has the feed.
-func TestDashLive_OnlyForAnOrg(t *testing.T) {
-	for prefix, want := range map[string]bool{"org:o": true, "user:o": false, "repo:o/r": false} {
+func TestDashLive_ForAnOrgAndARepository(t *testing.T) {
+	for prefix, want := range map[string]bool{"org:o": true, "user:o": false, "repo:o/r": true} {
 		m, _ := newTestDashTUI(t, true)
 		m.goLive(dashEnv{client: &ghapi.Client{}, prefix: prefix}, time.Second)
 		if (m.live != nil) != want {
@@ -1149,5 +1150,223 @@ func TestDashCmdProbeFlag(t *testing.T) {
 	}
 	if def := newDashCmd().Flags().Lookup("probe").DefValue; def != "1s" {
 		t.Errorf("--probe default = %s, want 1s", def)
+	}
+}
+
+func TestApplyDashItems_Repository(t *testing.T) {
+	base := ghapi.DashResult{
+		HasRepo: true, Viewer: "me", RepoIssues: 5,
+		MyPRs:      ghapi.DashPRList{Total: 1, Items: []ghapi.DashPR{livePR(1, "me")}},
+		RepoOpen:   ghapi.DashPRList{Total: 2, Items: []ghapi.DashPR{livePR(1, "me"), livePR(2, "you")}},
+		RepoMerged: ghapi.DashPRList{Total: 1, Items: []ghapi.DashPR{livePR(9, "you")}},
+		Unassigned: ghapi.DashIssueList{Total: 1, Items: []ghapi.DashIssue{liveIssue(20, "you")}},
+	}
+	apply := func(replace bool, items ghapi.DashItemsResult) (*ghapi.DashResult, bool) {
+		items.Viewer = "me"
+		out, known := applyDashItems(dashInputs{Res: &base}, &items, replace)
+		return out.Res, known
+	}
+	pr := func(n int, author, state string) ghapi.DashItemsResult {
+		p := livePR(n, author)
+		p.State, p.Rollup = state, "SUCCESS"
+		return ghapi.DashItemsResult{PRs: []ghapi.DashPR{p}}
+	}
+	issue := func(n int, state string, assigned ...string) ghapi.DashItemsResult {
+		is := liveIssue(n, "you", assigned...)
+		is.State = state
+		return ghapi.DashItemsResult{Issues: []ghapi.DashIssue{is}}
+	}
+
+	res, known := apply(true, pr(3, "you", "OPEN"))
+	if !known || !slices.Equal(prNumbers(res.RepoOpen), []int{3, 1, 2}) || res.RepoOpen.Total != 3 || len(res.OtherPRs.Items) != 0 || res.MyPRs.Total != 1 {
+		t.Errorf("a new pull request: known=%v open=%v (%d) others=%v", known, prNumbers(res.RepoOpen), res.RepoOpen.Total, prNumbers(res.OtherPRs))
+	}
+	res, known = apply(true, pr(1, "me", "MERGED"))
+	if !known || !slices.Equal(prNumbers(res.RepoOpen), []int{2}) || len(res.MyPRs.Items) != 0 || !slices.Equal(prNumbers(res.RepoMerged), []int{1, 9}) || res.RepoMerged.Items[0].Rollup != "" {
+		t.Errorf("merged: known=%v open=%v mine=%v merged=%+v", known, prNumbers(res.RepoOpen), prNumbers(res.MyPRs), res.RepoMerged)
+	}
+	if res, known = apply(true, pr(2, "you", "CLOSED")); !known || !slices.Equal(prNumbers(res.RepoOpen), []int{1}) || len(res.RepoMerged.Items) != 1 {
+		t.Errorf("closed: known=%v open=%v merged=%v", known, prNumbers(res.RepoOpen), prNumbers(res.RepoMerged))
+	}
+	// The open pull requests of a later full read are right: an older direct
+	// read adds none, and only takes a closed one out.
+	if res, _ = apply(false, pr(3, "you", "OPEN")); !slices.Equal(prNumbers(res.RepoOpen), []int{1, 2}) {
+		t.Errorf("an open one under a later full read: open=%v", prNumbers(res.RepoOpen))
+	}
+	if res, _ = apply(false, pr(2, "you", "MERGED")); !slices.Equal(prNumbers(res.RepoOpen), []int{1}) {
+		t.Errorf("a merged one under a later full read: open=%v", prNumbers(res.RepoOpen))
+	}
+
+	if res, known = apply(true, issue(20, "CLOSED")); !known || len(res.Unassigned.Items) != 0 || res.RepoIssues != 4 {
+		t.Errorf("a closed issue: known=%v unassigned=%v open issues=%d", known, issueNumbers(res.Unassigned), res.RepoIssues)
+	}
+	if res, _ = apply(false, issue(20, "CLOSED")); res.RepoIssues != 5 {
+		t.Errorf("a closed issue under a later full read: open issues=%d, want its count", res.RepoIssues)
+	}
+	if res, known = apply(true, issue(20, "OPEN", "you")); known || len(res.Unassigned.Items) != 0 {
+		t.Errorf("an issue assigned to another user: known=%v unassigned=%v", known, issueNumbers(res.Unassigned))
+	}
+	if res, _ = apply(true, issue(21, "OPEN")); !slices.Equal(issueNumbers(res.Unassigned), []int{21, 20}) {
+		t.Errorf("a new issue: unassigned=%v", issueNumbers(res.Unassigned))
+	}
+
+	// One page of more: only a full read has the row that moves up.
+	base.RepoOpen.Total, base.Unassigned.Total = 30, 30
+	if res, known = apply(true, pr(3, "you", "OPEN")); known || len(res.RepoOpen.Items) != 2 {
+		t.Errorf("a new pull request for one page of many: known=%v open=%v", known, prNumbers(res.RepoOpen))
+	}
+	if res, known = apply(true, pr(2, "you", "CLOSED")); known || res.RepoOpen.Total != 29 {
+		t.Errorf("closed on one page of many: known=%v total=%d", known, res.RepoOpen.Total)
+	}
+	if _, known = apply(true, issue(20, "CLOSED")); known {
+		t.Error("an issue left one page of many, and no full read follows")
+	}
+	if !slices.Equal(prNumbers(base.RepoOpen), []int{1, 2}) || len(base.Unassigned.Items) != 1 || len(base.RepoMerged.Items) != 1 {
+		t.Errorf("the input changed: %+v", base)
+	}
+}
+
+func liveRepoFake(prs ...any) *liveFake {
+	empty := map[string]any{"totalCount": 0, "nodes": []any{}}
+	return &liveFake{
+		feed: []map[string]any{liveFeedItem(7, "open", liveT0)},
+		repo: map[string]any{
+			"open": map[string]any{"totalCount": len(prs), "nodes": prs}, "merged": empty,
+			"issues": map[string]any{"totalCount": 0}, "unassigned": empty,
+		},
+	}
+}
+
+func newLiveRepoScreen(t *testing.T, f *liveFake) (*dashTUI, *fakeClock) {
+	t.Helper()
+	clock := &fakeClock{t: liveT0}
+	env := dashEnv{client: &ghapi.Client{Token: "tok", APIBase: f.server(t).URL}, runner: &git.ExecRunner{Dir: t.TempDir()}, prefix: "repo:o/r", remote: "origin"}
+	m := newDashScreen(context.Background(), env, 15*time.Second, true)
+	t.Cleanup(m.cancel)
+	m.now, m.parts = clock.now, nil
+	m.goLive(env, time.Second)
+	return m, clock
+}
+
+func TestDashLive_RepositoryShowsAChangeWithNoFullRead(t *testing.T) {
+	f := liveRepoFake(liveNode(7, "OPEN", liveT0))
+	m, clock := newLiveRepoScreen(t, f)
+	f.set(func() { f.nodes["PR_7"] = liveNode(7, "OPEN", liveT0) })
+	m.Init()
+	liveProbe(t, m)
+	liveFullRead(t, m)
+	liveProbe(t, m)
+	if got := shownPRs(m); !slices.Equal(got, []int{7}) || m.fullInterval() != dashLiveInterval {
+		t.Fatalf("start: PRs %v, full read every %s", got, m.fullInterval())
+	}
+	reads := m.seq
+
+	clock.advance(5 * time.Second)
+	f.set(func() {
+		f.feedETag++
+		f.feed = []map[string]any{liveFeedItem(8, "open", clock.t), liveFeedItem(7, "closed", clock.t)}
+		f.nodes["PR_7"], f.nodes["PR_8"] = liveNode(7, "MERGED", clock.t), liveNode(8, "OPEN", clock.t)
+	})
+	liveProbe(t, m)
+	if got := shownPRs(m); !slices.Equal(got, []int{8}) || m.seq != reads {
+		t.Errorf("after the probe: PRs %v after %d full reads, want #8 with none", got, m.seq-reads)
+	}
+
+	// A closed item that is not on the screen can change a count.
+	clock.advance(time.Second)
+	f.set(func() {
+		f.feedETag++
+		f.feed = []map[string]any{liveFeedItem(99, "closed", clock.t)}
+	})
+	msg := liveProbe(t, m)
+	if !msg.needFull {
+		t.Error("a closed item off the screen brought no full read")
+	}
+	for _, ids := range f.asked {
+		if slices.Contains(ids, "PR_99") {
+			t.Errorf("a closed item off the screen was read directly: %v", ids)
+		}
+	}
+}
+
+// A repository with issues turned off has an empty feed, also with open pull
+// requests: the plain auto-refresh stays.
+func TestDashLive_RepositoryWithNoFeedKeepsThePlainInterval(t *testing.T) {
+	f := liveRepoFake(liveNode(7, "OPEN", liveT0))
+	f.feed = []map[string]any{}
+	m, _ := newLiveRepoScreen(t, f)
+	m.Init()
+	liveFullRead(t, m)
+	liveProbe(t, m)
+	if m.live != nil || m.fullInterval() != 15*time.Second {
+		t.Errorf("live %v, full read every %s", m.live != nil, m.fullInterval())
+	}
+}
+
+func TestDashLive_LocalStateKeepsThePlainInterval(t *testing.T) {
+	m, clock := newTestDashTUI(t, true)
+	m.interval, m.live, m.probeEvery = 15*time.Second, &dashLive{}, time.Second
+	var asked []dashInputs
+	m.reread = func(_ context.Context, in dashInputs) dashInputs {
+		asked = append(asked, in)
+		in.LocalNotes = []string{"local " + strconv.Itoa(len(asked))}
+		return in
+	}
+	m.Init()
+	res := &ghapi.DashResult{HasRepo: true, Viewer: "me", Notes: []string{"github"}, RepoOpen: ghapi.DashPRList{Total: 1, Items: []ghapi.DashPR{livePR(7, "you")}}}
+	in := dashInputs{Scope: "repo:o/r", Now: clock.now(), Res: res}
+	m.Update(dashResultMsg{seq: m.seq, snap: buildDashSnapshot(in), in: &in})
+
+	m.Update(dashClockMsg{})
+	if m.localInFlight {
+		t.Fatal("a local read started right after a full read")
+	}
+	clock.advance(15 * time.Second)
+	m.Update(dashClockMsg{})
+	if !m.localInFlight || m.inFlight {
+		t.Fatalf("after 15s: local read %v, full read %v, want only the local one", m.localInFlight, m.inFlight)
+	}
+	stale := m.reread(m.ctx, *m.in)
+
+	// A pull request changes during the local read: its row stays, and the
+	// local state is read once more for it.
+	edited := livePR(7, "you")
+	edited.HeadOID, edited.UpdatedAt = "new", clock.now()
+	m.Update(dashProbeMsg{items: &ghapi.DashItemsResult{Viewer: "me", PRs: []ghapi.DashPR{edited}}, at: clock.now()})
+	m.Update(dashLocalMsg{seq: m.seq, in: stale})
+	if got := m.in.Res.RepoOpen.Items[0].HeadOID; got != "new" || !slices.Equal(m.snap.Notes, []string{"github", "local 1"}) {
+		t.Errorf("after the local read: head %q, notes %q", got, m.snap.Notes)
+	}
+	if !m.localInFlight {
+		t.Fatal("no second local read for the changed pull request")
+	}
+
+	// The end of a read from before a full read is dropped.
+	m.Update(dashLocalMsg{seq: m.seq - 1, in: dashInputs{LocalNotes: []string{"old"}}})
+	if slices.Contains(m.snap.Notes, "old") {
+		t.Errorf("notes %q: an old local read won", m.snap.Notes)
+	}
+
+	m.Update(key("w"))
+	clock.advance(time.Minute)
+	m.Update(dashClockMsg{})
+	if m.localInFlight {
+		t.Error("a local read started with auto-refresh off")
+	}
+}
+
+func TestRereadDashLocal(t *testing.T) {
+	repo, _ := dashLocalRepo(t)
+	env := dashEnv{runner: &git.ExecRunner{Dir: repo.Dir}, remote: "origin"}
+	env.memo = newDashMemo(env.runner)
+	in := dashInputs{Res: &ghapi.DashResult{HasRepo: true}, Now: time.Now()}
+	first := rereadDashLocal(context.Background(), env, in)
+	if first.Local == nil {
+		t.Fatalf("no local state: %q", first.LocalNotes)
+	}
+	repo.RunGit("branch", "made-later")
+	second := rereadDashLocal(context.Background(), env, first)
+	if len(second.Local.Branches) != len(first.Local.Branches)+1 {
+		t.Errorf("%d branches, then %d after a new one", len(first.Local.Branches), len(second.Local.Branches))
 	}
 }

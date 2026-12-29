@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The screen of `gk dash` in a repository is live, as with `--org`: it asks GitHub for changes every second with conditional requests, and shows a changed PR or issue without waiting for the next refresh. A pushed or merged PR also updates the merge forecast and the unreleased PRs at once. The full read runs every minute while these requests cover every PR on the screen, and every 15 s if not. The local branches, the worktrees, and the forecast are still read every 15 s, with no request to GitHub. A repository with issues turned off refreshes as before, because GitHub lists no changes for it. `--probe 0` turns the live checks off.
+
 ## [0.173.0] - 2026-12-30
 
 ### Added

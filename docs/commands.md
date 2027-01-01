@@ -194,7 +194,7 @@ gk sync [flags]
 | `--base <branch>` | auto-detect | Base branch to sync onto |
 | `--strategy <mode>` | `rebase` | `rebase`, `merge`, or `ff-only` |
 | `--autostash` | false | Stash dirty changes before integration, pop after |
-| `--fetch` | false | Fetch `<remote>/<base>` and fast-forward `refs/heads/<base>` before integrating (one-shot opt-in; default behaviour is offline) |
+| `--fetch` | false | Fetch `<remote>/<base>` and fast-forward `refs/heads/<base>` before integrating (one-shot opt-in; default behaviour is offline). If a worktree has `<base>` checked out, or has an unfinished rebase or bisect of it, gk leaves the local `<base>` where it is and integrates `<remote>/<base>` |
 | `--fetch-only` | false | Fetch `<remote>/<base>` and ff local `<base>`; skip integration |
 | `--no-fetch` | false | **Deprecated.** Default behaviour is now no-fetch; flag retained as a no-op alias. Mutually exclusive with `--fetch` and `--fetch-only`. |
 | `--upstream-only` | false | **Deprecated.** Legacy v0.6 FF-to-`origin/<self>` behaviour. Removed in v0.8. |
@@ -314,6 +314,8 @@ a diverged branch is skipped with a hint instead of being rewritten.
 
 Branches you are not standing on move via `update-ref` (the working tree is
 untouched), so `gk refresh` works even from a feature branch with a dirty tree.
+A branch that another worktree has checked out, rebases, or bisects is skipped,
+and the output names that worktree.
 
 Alias: `gk re`.
 
@@ -691,7 +693,7 @@ gk pull [flags]
 | `--no-rebase` | false | **Deprecated** alias for `--fetch-only` |
 | `--autostash` | **on** | Stash dirty (tracked) changes before integration, then pop with index state preserved — **the default**. Force it on for one run even when `pull.autostash` is off in config. |
 | `--no-autostash` | false | Restore the pre-autostash gate: prompt for `stash & continue` on a TTY, refuse on a non-TTY. Same as `pull.autostash: false` / `GK_PULL_AUTOSTASH=0` for one run. |
-| `--with-base` | false | Also fast-forward the local base branch (e.g. `main`) to its remote tip after the fetch — no checkout involved. Config default: `pull.with_base: true`; `--with-base=false` opts out for one run. Strictly FF-only: a diverged base, a base checked out in another worktree, or a missing local base is skipped with a NOTE. Base fetches use an explicit remote-tracking refspec, so narrow/single-branch fetch configs still refresh `origin/<base>` on the first run. Skipped under `--fetch-only` |
+| `--with-base` | false | Also fast-forward the local base branch (e.g. `main`) to its remote tip after the fetch — no checkout involved. Config default: `pull.with_base: true`; `--with-base=false` opts out for one run. Strictly FF-only: a diverged base, a base that another worktree has checked out, rebases, or bisects, or a missing local base is skipped with a NOTE. Base fetches use an explicit remote-tracking refspec, so narrow/single-branch fetch configs still refresh `origin/<base>` on the first run. Skipped under `--fetch-only` |
 | `--json` (global) | false | Emit the machine-readable result on stdout (`result`: `updated`/`up-to-date`/`ahead-only`/`fetch-only`/`conflict`, moved SHAs, `base` outcomes, conflict files + resume/abort commands). The human progress stream stays on stderr |
 | `-v`, `--verbose` | (count) | Show upstream, strategy, and integration details; repeat for diagnostics |
 
@@ -897,6 +899,9 @@ When `--into <branch>` is given, gk first looks for a worktree that has
   - Conflict case: gk refuses with a hint to materialize a worktree
     (`gk worktree add <path> <receiver>`) and resolve interactively.
   - `--squash` is currently only supported on the worktree path.
+  - If an unfinished rebase or bisect in any worktree uses `<branch>`, gk
+    refuses and names that worktree. Finish or abort the operation there first.
+    `gk ship` refuses in the same way when it would move the base branch.
 
 ### Next-step hints
 
@@ -4168,7 +4173,7 @@ gk timemachine list-backups [flags]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--json` | `false` | Emit NDJSON |
-| `--kind <name>` | `""` | Filter by kind: `undo`, `wipe`, `timemachine`, `forget`, `ai-commit` |
+| `--kind <name>` | `""` | Filter by kind: `undo`, `wipe`, `timemachine`, `forget`, `ai-commit`, `ai-commit-abort`, `merge`, `ship`, `follow`, `do` |
 
 #### Examples
 

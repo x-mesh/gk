@@ -31,15 +31,9 @@ type BackupRef struct {
 // are skipped silently (defensive — users can create their own refs under
 // refs/gk/ without breaking the lister).
 func ListBackups(ctx context.Context, r git.Runner) ([]BackupRef, error) {
-	out, stderr, err := r.Run(ctx,
-		"for-each-ref",
-		"--format=%(refname) %(objectname)",
-		"refs/gk/undo-backup/",
-		"refs/gk/wipe-backup/",
-		"refs/gk/timemachine-backup/",
-		"refs/gk/forget-backup/",
-		"refs/gk/ai-commit-backup/",
-	)
+	// Every ref under refs/gk/ is read and parseBackupRef keeps the backups. A
+	// list of kinds here goes stale: it left out the backups of merge and ship.
+	out, stderr, err := r.Run(ctx, "for-each-ref", "--format=%(refname) %(objectname)", "refs/gk/")
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", strings.TrimSpace(string(stderr)), err)
 	}

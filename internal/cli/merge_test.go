@@ -441,14 +441,15 @@ func TestRunMergeIntoBarePrintsNextStepHint(t *testing.T) {
 	// nil-safe (no panic, no hint). The presence-and-content check is
 	// covered by TestHintGenerator_MergeIntoNextHint at the easy layer.
 	sourceRunner := &git.FakeRunner{Responses: map[string]git.FakeResponse{
-		"symbolic-ref --short HEAD":                   {Stdout: "ship\n"},
-		"status --porcelain=v1 -uno":                  {Stdout: ""},
-		"worktree list --porcelain":                   {Stdout: "worktree /repo/ship\nHEAD def\nbranch refs/heads/ship\n"},
-		"rev-parse --verify refs/heads/main^{commit}": {Stdout: "aaa1111\n"},
-		"rev-parse --verify ship^{commit}":            {Stdout: "bbb2222\n"},
-		"merge-base main ship":                        {Stdout: "aaa1111\n"},
-		"update-ref refs/heads/main bbb2222 aaa1111":  {Stdout: ""},
-		"rev-list --count aaa1111..bbb2222":           {Stdout: "3\n"},
+		"symbolic-ref --short HEAD":                         {Stdout: "ship\n"},
+		"status --porcelain=v1 -uno":                        {Stdout: ""},
+		"worktree list --porcelain":                         {Stdout: "worktree /repo/ship\nHEAD def\nbranch refs/heads/ship\n"},
+		"rev-parse --path-format=absolute --git-common-dir": {Stdout: "/repo/main/.git\n"},
+		"rev-parse --verify refs/heads/main^{commit}":       {Stdout: "aaa1111\n"},
+		"rev-parse --verify ship^{commit}":                  {Stdout: "bbb2222\n"},
+		"merge-base main ship":                              {Stdout: "aaa1111\n"},
+		"update-ref refs/heads/main bbb2222 aaa1111":        {Stdout: ""},
+		"rev-list --count aaa1111..bbb2222":                 {Stdout: "3\n"},
 	}}
 	var errOut bytes.Buffer
 	err := runMergeInto(context.Background(), mergeDeps{Runner: sourceRunner, ErrOut: &errOut}, nil, mergeFlags{into: "main", noAI: true}, nil)
@@ -464,13 +465,14 @@ func TestRunMergeIntoBarePrintsNextStepHint(t *testing.T) {
 
 func TestRunMergeIntoBareFastForwardUpdatesRef(t *testing.T) {
 	sourceRunner := &git.FakeRunner{Responses: map[string]git.FakeResponse{
-		"symbolic-ref --short HEAD":                   {Stdout: "ship\n"},
-		"status --porcelain=v1 -uno":                  {Stdout: ""},
-		"worktree list --porcelain":                   {Stdout: "worktree /repo/ship\nHEAD def456\nbranch refs/heads/ship\n"},
-		"rev-parse --verify refs/heads/main^{commit}": {Stdout: "aaa1111\n"},
-		"rev-parse --verify ship^{commit}":            {Stdout: "bbb2222\n"},
-		"merge-base main ship":                        {Stdout: "aaa1111\n"},
-		"merge-base --is-ancestor aaa1111 bbb2222":    {Stdout: ""},
+		"symbolic-ref --short HEAD":                         {Stdout: "ship\n"},
+		"status --porcelain=v1 -uno":                        {Stdout: ""},
+		"worktree list --porcelain":                         {Stdout: "worktree /repo/ship\nHEAD def456\nbranch refs/heads/ship\n"},
+		"rev-parse --path-format=absolute --git-common-dir": {Stdout: "/repo/main/.git\n"},
+		"rev-parse --verify refs/heads/main^{commit}":       {Stdout: "aaa1111\n"},
+		"rev-parse --verify ship^{commit}":                  {Stdout: "bbb2222\n"},
+		"merge-base main ship":                              {Stdout: "aaa1111\n"},
+		"merge-base --is-ancestor aaa1111 bbb2222":          {Stdout: ""},
 		"update-ref -m gk merge: fast-forward to bbb2222 refs/heads/main bbb2222 aaa1111": {Stdout: ""},
 		"rev-list --count aaa1111..bbb2222":                                               {Stdout: "3\n"},
 	}}
@@ -499,12 +501,13 @@ func TestRunMergeIntoBareFastForwardUpdatesRef(t *testing.T) {
 
 func TestRunMergeIntoBareNonFFCleanCreatesMergeCommit(t *testing.T) {
 	sourceRunner := &git.FakeRunner{Responses: map[string]git.FakeResponse{
-		"symbolic-ref --short HEAD":                   {Stdout: "ship\n"},
-		"status --porcelain=v1 -uno":                  {Stdout: ""},
-		"worktree list --porcelain":                   {Stdout: "worktree /repo/ship\nHEAD def456\nbranch refs/heads/ship\n"},
-		"rev-parse --verify refs/heads/main^{commit}": {Stdout: "aaa1111\n"},
-		"rev-parse --verify ship^{commit}":            {Stdout: "bbb2222\n"},
-		"merge-base main ship":                        {Stdout: "ccc3333\n"},
+		"symbolic-ref --short HEAD":                         {Stdout: "ship\n"},
+		"status --porcelain=v1 -uno":                        {Stdout: ""},
+		"worktree list --porcelain":                         {Stdout: "worktree /repo/ship\nHEAD def456\nbranch refs/heads/ship\n"},
+		"rev-parse --path-format=absolute --git-common-dir": {Stdout: "/repo/main/.git\n"},
+		"rev-parse --verify refs/heads/main^{commit}":       {Stdout: "aaa1111\n"},
+		"rev-parse --verify ship^{commit}":                  {Stdout: "bbb2222\n"},
+		"merge-base main ship":                              {Stdout: "ccc3333\n"},
 		"merge-tree --write-tree --no-messages --name-only --merge-base ccc3333 main ship": {
 			Stdout: "0123456789abcdef0123456789abcdef01234567\n",
 		},

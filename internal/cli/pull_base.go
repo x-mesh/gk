@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/gitsafe"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -89,7 +90,7 @@ func branchLabeler(names ...string) func(string) string {
 
 // ffSyncBranches fast-forwards each named local branch to <remote>/<branch>
 // without a checkout. Strictly FF-only: every ambiguous state — diverged
-// branch, branch checked out in some worktree, missing local or remote ref —
+// branch, branch that some worktree uses, missing local or remote ref —
 // is skipped with a NOTE rather than resolved automatically, so no local
 // commit can ever be lost and no working tree is ever touched.
 //
@@ -148,14 +149,17 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 		return outcome
 	}
 
-	// A branch checked out anywhere must not have its ref moved under the
-	// working tree. The current worktree holds the branch being pulled, so
-	// a hit here means the primary checkout or a linked worktree owns it.
-	if entry, werr := findWorktreeForBranch(ctx, runner, branch); werr == nil && entry != nil {
-		printNote(w,
-			fmt.Sprintf("base '%s' not synced — checked out in %s", branch, entry.Path),
-			"run gk pull there to update it",
-		)
+	// A branch that a worktree uses must not have its ref moved under it. The
+	// current worktree holds the branch being pulled, so a hit here means the
+	// primary checkout or a linked worktree owns it.
+	use, err := gitsafe.FindBranchUse(ctx, runner, branch)
+	if err != nil {
+		printNote(w, fmt.Sprintf("base '%s' not synced — cannot check the worktrees: %v", branch, err))
+		outcome.Result = "error"
+		return outcome
+	}
+	if use != nil {
+		printNote(w, fmt.Sprintf("base '%s' not synced — %s", branch, use), branchUseRemedy(use))
 		outcome.Result = "skipped-worktree"
 		return outcome
 	}
@@ -208,6 +212,15 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 	outcome.Result = "fast-forwarded"
 	outcome.Post = newSHA
 	return outcome
+}
+
+// branchUseRemedy says how to update a branch that gk left alone because a
+// worktree uses it.
+func branchUseRemedy(use *gitsafe.BranchUse) string {
+	if use.Op != "" {
+		return "finish or abort it, then run gk pull on that branch"
+	}
+	return "run gk pull there to update it"
 }
 
 // countRevs returns the number of commits in rangeExpr (e.g.

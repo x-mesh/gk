@@ -139,3 +139,32 @@ func TestListBackups_ReturnsNewestFirst(t *testing.T) {
 		}
 	}
 }
+
+// Every kind that gk writes has to be listed, and refs that only look similar
+// must not be.
+func TestListBackups_ListsEveryKind(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	kinds := []string{"undo", "wipe", "timemachine", "forget", "ai-commit", "ai-commit-abort", "merge", "ship", "follow", "do"}
+	for _, kind := range kinds {
+		repo.RunGit("update-ref", "refs/gk/"+kind+"-backup/main/1700000000", "HEAD")
+	}
+	repo.RunGit("update-ref", "refs/gk/backup/main/1700000000", "HEAD")
+	repo.RunGit("update-ref", "refs/gk/other/main/1700000000", "HEAD")
+
+	refs, err := ListBackups(context.Background(), &git.ExecRunner{Dir: repo.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, r := range refs {
+		got[r.Kind] = true
+	}
+	for _, kind := range kinds {
+		if !got[kind] {
+			t.Errorf("kind %q is not listed", kind)
+		}
+	}
+	if len(refs) != len(kinds) {
+		t.Errorf("got %d refs, want %d: %+v", len(refs), len(kinds), refs)
+	}
+}

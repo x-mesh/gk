@@ -102,15 +102,18 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 	}
 
 	// 2. worktree guard — never move a ref that a worktree uses.
-	inUse, werr := branchInUse(ctx, runner, branch)
+	use, werr := FindBranchUse(ctx, runner, branch)
 	if werr != nil {
 		res.Outcome = FFError
 		res.Reason = "read worktrees"
 		return res, fmt.Errorf("branch-ff: check the worktrees of %s: %w", branch, werr)
 	}
-	if inUse != "" {
+	if use != nil {
 		res.Outcome = FFBlocked
-		res.Reason = inUse
+		res.Reason = fmt.Sprintf("%s is %s", branch, use)
+		if use.Op != "" {
+			res.Reason += " — finish or abort it first"
+		}
 		return res, nil
 	}
 
@@ -224,13 +227,27 @@ func createBackupRef(ctx context.Context, runner git.Runner, kind, branch, sha s
 	return "", fmt.Errorf("backup of %s: the names of the next %d seconds are all taken", branch, maxBackupNames)
 }
 
-// branchInUse says how a worktree uses branch, or returns "" when none does.
-// `git worktree list` shows only a checkout: a worktree that is in the middle of
-// a rebase or a bisect is listed as detached, so those are looked up separately.
-func branchInUse(ctx context.Context, runner git.Runner, branch string) (string, error) {
+// BranchUse says how a worktree uses a branch whose ref must therefore not move.
+type BranchUse struct {
+	Op   string // "rebase" or "bisect" when one is unfinished; "" for a checkout
+	Path string // the worktree
+}
+
+func (u BranchUse) String() string {
+	if u.Op == "" {
+		return "checked out in " + u.Path
+	}
+	return fmt.Sprintf("in use by an unfinished %s in %s", u.Op, u.Path)
+}
+
+// FindBranchUse returns the worktree that uses branch, or nil when none does.
+// Ask it before any bare `update-ref` of a local branch. `git worktree list`
+// shows only a checkout: a worktree that is in the middle of a rebase or a
+// bisect is listed as detached, so those are looked up separately.
+func FindBranchUse(ctx context.Context, runner git.Runner, branch string) (*BranchUse, error) {
 	out, stderr, err := runner.Run(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
-		return "", fmt.Errorf("worktree list: %s: %w", strings.TrimSpace(string(stderr)), err)
+		return nil, fmt.Errorf("worktree list: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
 	target := "refs/heads/" + branch
 	mainPath, curPath := "", ""
@@ -243,31 +260,31 @@ func branchInUse(ctx context.Context, runner git.Runner, branch string) (string,
 			}
 		case strings.HasPrefix(line, "branch "):
 			if strings.TrimSpace(strings.TrimPrefix(line, "branch ")) == target {
-				return fmt.Sprintf("%s is checked out in %s", branch, curPath), nil
+				return &BranchUse{Path: curPath}, nil
 			}
 		}
 	}
 
 	out, stderr, err = runner.Run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return "", fmt.Errorf("git common dir: %s: %w", strings.TrimSpace(string(stderr)), err)
+		return nil, fmt.Errorf("git common dir: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
 	commonDir := strings.TrimSpace(string(out))
 	if commonDir == "" {
-		return "", fmt.Errorf("git common dir: empty answer")
+		return nil, fmt.Errorf("git common dir: empty answer")
 	}
 	hold, err := gitstate.FindBranchHold(commonDir, branch)
 	if err != nil {
-		return "", fmt.Errorf("read the operation state: %w", err)
+		return nil, fmt.Errorf("read the operation state: %w", err)
 	}
 	if hold == nil {
-		return "", nil
+		return nil, nil
 	}
 	path := hold.Worktree
 	if path == "" {
 		path = mainPath
 	}
-	return fmt.Sprintf("%s is in use by an unfinished %s in %s — finish or abort it first", branch, hold.Op, path), nil
+	return &BranchUse{Op: hold.Op, Path: path}, nil
 }
 
 func shortSHA(s string) string {

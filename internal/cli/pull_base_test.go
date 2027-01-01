@@ -28,7 +28,8 @@ func ffFake() *git.FakeRunner {
 			"rev-parse --verify --quiet refs/heads/main": {Stdout: ffOldSHA + "\n"},
 			"rev-parse --verify --quiet origin/main":     {Stdout: ffNewSHA + "\n"},
 			// worktree list: only the primary checkout on develop.
-			"worktree list --porcelain": {Stdout: "worktree /repo\nHEAD " + ffOldSHA + "\nbranch refs/heads/develop\n\n"},
+			"worktree list --porcelain":                         {Stdout: "worktree /repo\nHEAD " + ffOldSHA + "\nbranch refs/heads/develop\n\n"},
+			"rev-parse --path-format=absolute --git-common-dir": {Stdout: "/repo/.git\n"},
 		},
 	}
 }

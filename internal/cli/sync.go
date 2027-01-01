@@ -14,6 +14,7 @@ import (
 	"github.com/x-mesh/gk/internal/branchparent"
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/gitsafe"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -214,6 +215,10 @@ func runSyncCore(cmd *cobra.Command) error {
 	// the local base ref. Fast-forward only — if local base has diverged
 	// from the remote we leave it alone and let the stale-base hint
 	// surface that.
+	// Integration source is the *local* base ref. git resolves bare
+	// `main` against refs/heads/main, never refs/remotes/origin/main —
+	// keep it bare so the rest of executePullStrategy renders cleanly.
+	integrationRef := base
 	if fetchFlag || fetchOnly {
 		stopFetch := ui.StartBubbleSpinner(fmt.Sprintf("fetching %s/%s", remote, base))
 		err := client.Fetch(ctx, remote, base, false)
@@ -221,22 +226,38 @@ func runSyncCore(cmd *cobra.Command) error {
 		if err != nil {
 			return fmt.Errorf("fetch failed: %w", err)
 		}
-		if pre, post, err := fastForwardLocalBase(ctx, runner, base, remote); err == nil && pre != post {
+		pre, post, use, err := fastForwardLocalBase(ctx, runner, base, remote)
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "local %s not updated: %v\n", base, err)
+		case use != nil:
+			// Local base has to stay behind, but the user asked for the fetched
+			// commits, so take them from the remote-tracking ref.
+			integrationRef = remote + "/" + base
+			next := "integrating " + integrationRef + " instead"
+			if fetchOnly {
+				next = "integrate the fetched commits with: gk sync --fetch"
+			}
+			printNote(cmd.ErrOrStderr(), fmt.Sprintf("local '%s' not updated — %s", base, use), next)
+		case pre != post:
 			fmt.Fprintf(os.Stderr, "local %s: %s → %s  (fast-forwarded from %s/%s)\n",
 				base, pre, post, remote, base)
 		}
 	}
 
 	if fetchOnly {
-		renderSyncFetchOnly(cmd, runner, base, remote, currentBranch)
+		if integrationRef == base {
+			renderSyncFetchOnly(cmd, runner, base, remote, currentBranch)
+		}
 		return nil
 	}
 
 	// Stale-base detection — informational. Printed before integration
 	// so the user understands what `local <base>` they're rebasing onto.
-	staleHint := buildStaleBaseHint(ctx, runner, base, remote)
-	if staleHint != "" {
-		fmt.Fprintln(cmd.ErrOrStderr(), staleHint)
+	if integrationRef == base {
+		if staleHint := buildStaleBaseHint(ctx, runner, base, remote); staleHint != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), staleHint)
+		}
 	}
 
 	if err := guardWorkingTreeReady(ctx, runner, "sync"); err != nil {
@@ -304,11 +325,6 @@ func runSyncCore(cmd *cobra.Command) error {
 
 	strategy, _ := resolveSyncStrategyWithSource(ctx, strategyFlag, cfg, runner)
 
-	// Integration source is the *local* base ref. git resolves bare
-	// `main` against refs/heads/main, never refs/remotes/origin/main —
-	// keep it bare so the rest of executePullStrategy renders cleanly.
-	integrationRef := base
-
 	// Ancestor short-circuit: HEAD already an ancestor of base → any
 	// strategy collapses to a fast-forward merge.
 	requested := strategy
@@ -322,7 +338,7 @@ func runSyncCore(cmd *cobra.Command) error {
 	}
 
 	postHEAD := headRev(ctx, runner)
-	renderSyncSummary(cmd, runner, currentBranch, base, integrationRef, preHEAD, postHEAD, requested, strategy, selfFFPre, selfFFPost)
+	renderSyncSummary(cmd, runner, currentBranch, integrationRef, integrationRef, preHEAD, postHEAD, requested, strategy, selfFFPre, selfFFPost)
 
 	if stashed {
 		if err := popStash(ctx, runner); err != nil {
@@ -338,34 +354,38 @@ func runSyncCore(cmd *cobra.Command) error {
 // on the current feature branch.
 //
 // Returns (preSHA, postSHA) — pre==post means no movement (already at
-// remote, diverged, or remote ref missing). Errors are surfaced so the
-// caller can decide whether to mention them; callers typically ignore
-// non-critical fetch/ff failures since the integration step still runs.
-func fastForwardLocalBase(ctx context.Context, runner git.Runner, base, remote string) (string, string, error) {
+// remote, or diverged). When the remote is ahead but a worktree uses base,
+// nothing moves and the use is returned. An error also means no movement; the
+// caller reports it and goes on, since the integration step can still run.
+func fastForwardLocalBase(ctx context.Context, runner git.Runner, base, remote string) (string, string, *gitsafe.BranchUse, error) {
 	upstream := remote + "/" + base
 	if !git.RefExists(ctx, runner, "refs/remotes/"+upstream) {
-		return "", "", fmt.Errorf("no cached %s ref", upstream)
+		return "", "", nil, fmt.Errorf("no cached %s ref", upstream)
 	}
 	pre := resolveShortSHA(ctx, runner, "refs/heads/"+base)
 	if pre == "" {
-		return "", "", fmt.Errorf("local %s not resolvable", base)
+		return "", "", nil, fmt.Errorf("local %s not resolvable", base)
 	}
 	if equalRefs(ctx, runner, "refs/heads/"+base, upstream) {
-		return pre, pre, nil
+		return pre, pre, nil, nil
 	}
 	// Only ff if local base is strictly an ancestor of remote.
 	if _, _, err := runner.Run(ctx, "merge-base", "--is-ancestor", "refs/heads/"+base, upstream); err != nil {
-		return pre, pre, nil
+		return pre, pre, nil, nil
+	}
+	use, err := gitsafe.FindBranchUse(ctx, runner, base)
+	if err != nil || use != nil {
+		return pre, pre, use, err
 	}
 	fullSHA, _, rerr := runner.Run(ctx, "rev-parse", upstream)
 	if rerr != nil {
-		return pre, pre, rerr
+		return pre, pre, nil, rerr
 	}
 	if _, _, uerr := runner.Run(ctx, "update-ref", "refs/heads/"+base, strings.TrimSpace(string(fullSHA))); uerr != nil {
-		return pre, pre, uerr
+		return pre, pre, nil, uerr
 	}
 	post := resolveShortSHA(ctx, runner, "refs/heads/"+base)
-	return pre, post, nil
+	return pre, post, nil, nil
 }
 
 // buildStaleBaseHint returns a multi-line warning when local <base>

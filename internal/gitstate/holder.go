@@ -90,10 +90,11 @@ func heldBy(gitDir, branch string) (string, error) {
 }
 
 // readLines returns the lines of a file, and one empty line for a missing file.
+// Only the last newline goes: a branch name can end in a Unicode space.
 func readLines(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n"), nil
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), nil
 }

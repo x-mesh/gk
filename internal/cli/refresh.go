@@ -178,8 +178,8 @@ func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurr
 		res.Status = refreshNoLocal
 		return res
 	}
-	upstream := remote + "/" + branch
-	if !git.RefExists(ctx, r, "refs/remotes/"+upstream) {
+	upstream := "refs/remotes/" + remote + "/" + branch
+	if !git.RefExists(ctx, r, upstream) {
 		res.Status = refreshNoRemote
 		return res
 	}

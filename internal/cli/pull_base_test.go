@@ -25,8 +25,8 @@ const (
 func ffFake() *git.FakeRunner {
 	return &git.FakeRunner{
 		Responses: map[string]git.FakeResponse{
-			"rev-parse --verify --quiet refs/heads/main": {Stdout: ffOldSHA + "\n"},
-			"rev-parse --verify --quiet origin/main":     {Stdout: ffNewSHA + "\n"},
+			"rev-parse --verify --quiet refs/heads/main":          {Stdout: ffOldSHA + "\n"},
+			"rev-parse --verify --quiet refs/remotes/origin/main": {Stdout: ffNewSHA + "\n"},
 			// worktree list: only the primary checkout on develop.
 			"worktree list --porcelain":                         {Stdout: "worktree /repo\nHEAD " + ffOldSHA + "\nbranch refs/heads/develop\n\n"},
 			"rev-parse --path-format=absolute --git-common-dir": {Stdout: "/repo/.git\n"},
@@ -111,7 +111,7 @@ func TestFFSyncBranch_SkipGates(t *testing.T) {
 			mutate: func(f *git.FakeRunner) {
 				f.Responses["merge-base --is-ancestor "+ffOldSHA+" "+ffNewSHA] = git.FakeResponse{ExitCode: 1}
 				f.Responses["merge-base --is-ancestor "+ffNewSHA+" "+ffOldSHA] = git.FakeResponse{ExitCode: 0}
-				f.Responses["rev-list --count origin/main..main"] = git.FakeResponse{Stdout: "1\n"}
+				f.Responses["rev-list --count "+ffNewSHA+".."+ffOldSHA] = git.FakeResponse{Stdout: "1\n"}
 			},
 			wantNote:   "ahead of origin/main — 1 commit not pushed",
 			wantCmd:    "gk sw main && gk push",
@@ -126,7 +126,7 @@ func TestFFSyncBranch_SkipGates(t *testing.T) {
 			mutate: func(f *git.FakeRunner) {
 				f.Responses["merge-base --is-ancestor "+ffOldSHA+" "+ffNewSHA] = git.FakeResponse{ExitCode: 1}
 				f.Responses["merge-base --is-ancestor "+ffNewSHA+" "+ffOldSHA] = git.FakeResponse{ExitCode: 1}
-				f.Responses["rev-list --left-right --count main...origin/main"] = git.FakeResponse{Stdout: "2\t1\n"}
+				f.Responses["rev-list --left-right --count "+ffOldSHA+"..."+ffNewSHA] = git.FakeResponse{Stdout: "2\t1\n"}
 			},
 			wantNote:   "diverged from origin/main — 2 local, 1 remote",
 			wantCmd:    "gk sw main && gk pull",
@@ -154,7 +154,7 @@ func TestFFSyncBranch_SkipGates(t *testing.T) {
 		{
 			name: "remote ref missing after fetch",
 			mutate: func(f *git.FakeRunner) {
-				f.Responses["rev-parse --verify --quiet origin/main"] = git.FakeResponse{ExitCode: 1}
+				f.Responses["rev-parse --verify --quiet refs/remotes/origin/main"] = git.FakeResponse{ExitCode: 1}
 			},
 			wantNote:   "'origin/main' does not exist after fetch",
 			wantResult: "skipped-no-remote",
@@ -194,7 +194,7 @@ func TestFFSyncBranch_AlreadyUpToDate(t *testing.T) {
 	withNoColor(t)
 	disableEasyForTest(t)
 	fake := ffFake()
-	fake.Responses["rev-parse --verify --quiet origin/main"] = git.FakeResponse{Stdout: ffOldSHA + "\n"}
+	fake.Responses["rev-parse --verify --quiet refs/remotes/origin/main"] = git.FakeResponse{Stdout: ffOldSHA + "\n"}
 	buf := &bytes.Buffer{}
 
 	ffSyncBranch(context.Background(), fake, buf, "origin", "main", true, branchLabeler("main"))

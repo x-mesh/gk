@@ -32,6 +32,25 @@ func TestTryTrackingUpstream_HitParsesRef(t *testing.T) {
 	}
 }
 
+// git prints the longer name when a local branch or a tag is called origin/feat/x.
+func TestTryTrackingUpstream_LongName(t *testing.T) {
+	for full, want := range map[string][2]string{
+		"refs/remotes/origin/feat/x":         {"origin", "feat/x"},
+		"refs/remotes/remotes/origin/feat/x": {"remotes", "origin/feat/x"},
+	} {
+		fake := &git.FakeRunner{
+			Responses: map[string]git.FakeResponse{
+				"rev-parse --abbrev-ref --symbolic-full-name @{u}": {Stdout: "remotes/origin/feat/x\n"},
+				"rev-parse --symbolic-full-name @{u}":              {Stdout: full + "\n"},
+			},
+		}
+		upstream, fr, fb, ok := tryTrackingUpstream(context.Background(), fake)
+		if !ok || upstream != "remotes/origin/feat/x" || fr != want[0] || fb != want[1] {
+			t.Errorf("%s: got upstream=%q remote=%q branch=%q ok=%v", full, upstream, fr, fb, ok)
+		}
+	}
+}
+
 func TestTryTrackingUpstream_MissReturnsFalse(t *testing.T) {
 	fake := &git.FakeRunner{
 		Responses: map[string]git.FakeResponse{

@@ -112,7 +112,11 @@ func (c *Client) DefaultBranch(ctx context.Context, remote string) (string, erro
 	stdout, _, err := c.R.Run(ctx, "symbolic-ref", "--short", "refs/remotes/"+remote+"/HEAD")
 	if err == nil {
 		ref := strings.TrimSpace(string(stdout))
-		// ref is like "origin/main"
+		// ref is like "origin/main", or "remotes/origin/main" when a local
+		// branch or a tag is also called origin/main.
+		if strings.HasPrefix(ref, "remotes/"+remote+"/") {
+			ref = strings.TrimPrefix(ref, "remotes/")
+		}
 		parts := strings.SplitN(ref, "/", 2)
 		if len(parts) == 2 && parts[1] != "" {
 			return parts[1], nil

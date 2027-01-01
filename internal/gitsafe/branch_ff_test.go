@@ -287,3 +287,28 @@ func TestBranchFF_RollbackKeepsOtherBackup(t *testing.T) {
 		t.Errorf("refs = %q, want only %q", got, other)
 	}
 }
+
+// A git dir path can end in a space, and a trimmed path holds no state files.
+func TestFindBranchUse_GitDirWithTrailingSpace(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("f", "0\n")
+	repo.Commit("base")
+	repo.RunGit("branch", "feature")
+	repo.WriteFile("f", "main\n")
+	repo.Commit("main")
+	bare := filepath.Join(t.TempDir(), "repo.git ")
+	repo.RunGit("clone", "-q", "--bare", repo.Dir, bare)
+	wt := filepath.Join(t.TempDir(), "linked")
+	testutil.Attach(t, bare).RunGit("worktree", "add", wt, "feature")
+	linked := testutil.Attach(t, wt)
+	linked.WriteFile("f", "feature\n")
+	linked.RunGit("add", ".")
+	linked.RunGit("commit", "-m", "feature")
+	if out, err := linked.TryGit("rebase", "main"); err == nil {
+		t.Fatalf("rebase did not stop: %s", out)
+	}
+	use, err := FindBranchUse(context.Background(), &git.ExecRunner{Dir: bare}, "feature")
+	if err != nil || use == nil || use.Op != "rebase" {
+		t.Errorf("FindBranchUse = %+v, %v; want the rebase", use, err)
+	}
+}

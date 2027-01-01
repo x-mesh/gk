@@ -218,7 +218,7 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 // worktree uses it.
 func branchUseRemedy(use *gitsafe.BranchUse) string {
 	if use.Op != "" {
-		return "finish or abort it, then run this again"
+		return "finish or abort it, then run gk pull on that branch"
 	}
 	return "run gk pull there to update it"
 }

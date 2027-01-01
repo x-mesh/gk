@@ -269,7 +269,8 @@ func FindBranchUse(ctx context.Context, runner git.Runner, branch string) (*Bran
 	if err != nil {
 		return nil, fmt.Errorf("git common dir: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
-	commonDir := strings.TrimSpace(string(out))
+	// Only the newline: the path itself can end in a space.
+	commonDir := strings.TrimSuffix(string(out), "\n")
 	if commonDir == "" {
 		return nil, fmt.Errorf("git common dir: empty answer")
 	}

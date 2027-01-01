@@ -203,6 +203,10 @@ func TestApplyBranchTrackingFix_BranchInUse(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "main-wt") {
 				t.Errorf("err = %v, want one that names the worktree", err)
 			}
+			// The branch has an upstream now, so doctor does not offer it again.
+			if err != nil && (!strings.Contains(err.Error(), "gk pull") || strings.Contains(err.Error(), "again")) {
+				t.Errorf("err = %v, want gk pull as the next step", err)
+			}
 			if got := downstream.RunGit("rev-parse", "main"); got != main {
 				t.Errorf("main moved: %s -> %s", main, got)
 			}

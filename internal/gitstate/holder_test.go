@@ -3,6 +3,7 @@ package gitstate_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/x-mesh/gk/internal/gitstate"
@@ -56,7 +57,16 @@ func TestFindBranchHold(t *testing.T) {
 				at = repo
 			}
 			for _, args := range tc.args {
-				_, _ = at.TryGit(args...)
+				out, err := at.TryGit(args...)
+				// Every rebase in the cases has to stop on a conflict, and every
+				// other command has to work, or the case tests nothing.
+				if args[0] == "rebase" && args[1] != "--abort" {
+					if err == nil || !strings.Contains(out, "CONFLICT") {
+						t.Fatalf("git %v did not stop on a conflict: %v\n%s", args, err, out)
+					}
+				} else if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
 			}
 
 			got, err := gitstate.FindBranchHold(repo.GitDir, tc.branch)

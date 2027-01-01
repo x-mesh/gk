@@ -287,6 +287,8 @@ func TestStressCLIRebase(t *testing.T) {
 		t.Fatalf("setup: merge reported success without a move: %s", out)
 	} else if into == "other" && !moved {
 		t.Fatalf("setup: control merge failed: %v %s", err, out)
+	} else if into == "feature" && !moved && !strings.Contains(out, "unfinished rebase") {
+		t.Fatalf("setup: merge failed for another reason: %v %s", err, out)
 	}
 	w := testutil.Attach(t, wt)
 	w.WriteFile("f", "resolved\n")

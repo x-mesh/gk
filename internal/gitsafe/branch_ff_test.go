@@ -312,3 +312,41 @@ func TestFindBranchUse_GitDirWithTrailingSpace(t *testing.T) {
 		t.Errorf("FindBranchUse = %+v, %v; want the rebase", use, err)
 	}
 }
+
+// git allows U+00A0 at the end of a branch name, and it is not the same branch
+// without it.
+func TestFindBranchUse_NameWithTrailingNoBreakSpace(t *testing.T) {
+	const name = "feature\u00a0"
+	for _, op := range []string{"", "rebase", "bisect"} {
+		t.Run("op="+op, func(t *testing.T) {
+			repo := testutil.NewRepo(t)
+			repo.WriteFile("f", "0\n")
+			repo.Commit("base")
+			repo.RunGit("branch", "feature")
+			wt := filepath.Join(t.TempDir(), "linked")
+			repo.RunGit("worktree", "add", "-b", name, wt)
+			linked := testutil.Attach(t, wt)
+			linked.WriteFile("f", "feature\n")
+			linked.Commit("feature")
+			repo.WriteFile("f", "main\n")
+			repo.Commit("main")
+			switch op {
+			case "rebase":
+				if out, err := linked.TryGit("rebase", "main"); err == nil {
+					t.Fatalf("rebase did not stop: %s", out)
+				}
+			case "bisect":
+				linked.RunGit("bisect", "start")
+				linked.RunGit("checkout", "-q", "--detach")
+			}
+			runner := &git.ExecRunner{Dir: repo.Dir}
+			use, err := FindBranchUse(context.Background(), runner, name)
+			if err != nil || use == nil || use.Op != op {
+				t.Errorf("FindBranchUse(%q) = %+v, %v; want op %q", name, use, err, op)
+			}
+			if use, err := FindBranchUse(context.Background(), runner, "feature"); err != nil || use != nil {
+				t.Errorf("FindBranchUse(feature) = %+v, %v; want none", use, err)
+			}
+		})
+	}
+}

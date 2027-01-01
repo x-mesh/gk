@@ -254,12 +254,12 @@ func FindBranchUse(ctx context.Context, runner git.Runner, branch string) (*Bran
 	for _, line := range strings.Split(string(out), "\n") {
 		switch {
 		case strings.HasPrefix(line, "worktree "):
-			curPath = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			curPath = strings.TrimPrefix(line, "worktree ")
 			if mainPath == "" {
 				mainPath = curPath
 			}
 		case strings.HasPrefix(line, "branch "):
-			if strings.TrimSpace(strings.TrimPrefix(line, "branch ")) == target {
+			if strings.TrimPrefix(line, "branch ") == target {
 				return &BranchUse{Path: curPath}, nil
 			}
 		}

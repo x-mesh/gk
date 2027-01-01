@@ -52,15 +52,16 @@ always reach the pre-restore state.
 	listBackupsCmd := &cobra.Command{
 		Use:   "list-backups",
 		Short: "List gk-managed backup refs newest-first (refs/gk/*-backup/)",
-		Long: `Surfaces every backup ref created by gk undo / gk wipe / gk timemachine
-restore / gk forget / gk commit (ai-commit). Each entry can be restored via ` + "`gk timemachine restore <ref>`" + `.
+		Long: `Surfaces every backup ref that gk wrote, such as those of gk undo, gk wipe,
+gk timemachine restore, gk forget, gk commit (ai-commit), gk merge --into, and
+gk ship. Each entry can be restored via ` + "`gk timemachine restore <ref>`" + `.
 
 Use --json to emit one NDJSON object per line, suitable for piping into jq.
 `,
 		RunE: runTimemachineListBackups,
 	}
 	listBackupsCmd.Flags().Bool("json", false, "emit NDJSON (one entry per line)")
-	listBackupsCmd.Flags().String("kind", "", "filter by kind: undo, wipe, timemachine, forget, ai-commit")
+	listBackupsCmd.Flags().String("kind", "", "filter by kind: undo, wipe, timemachine, forget, ai-commit, ai-commit-abort, merge, ship, follow, do")
 
 	listCmd := &cobra.Command{
 		Use:   "list",

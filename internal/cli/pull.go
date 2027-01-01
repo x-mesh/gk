@@ -381,7 +381,7 @@ func runPullCore(cmd *cobra.Command) error {
 		printNote(cmd.ErrOrStderr(),
 			fmt.Sprintf("pulling from %s (--from override; upstream tracking unchanged)", upstream))
 	} else {
-		upstream, fetchRemote, fetchBranch, hasTracking = tryTrackingUpstream(ctx, runner)
+		_, fetchRemote, fetchBranch, hasTracking = tryTrackingUpstream(ctx, runner)
 	}
 	if !hasTracking {
 		// @{u} resolution fails in two distinct states: tracking genuinely
@@ -403,7 +403,7 @@ func runPullCore(cmd *cobra.Command) error {
 					current, upstream, cfgRemote, cfgBranch),
 			}, "pull.note.tracking_cache_missing", upstream)...)
 			Dbg("pull: @{u} unresolved but tracking config intact; using %s", upstream)
-		} else if current != "" && git.RefExists(ctx, runner, remote+"/"+current) {
+		} else if current != "" && git.RefExists(ctx, runner, "refs/remotes/"+remote+"/"+current) {
 			upstream = remote + "/" + current
 			fetchRemote = remote
 			fetchBranch = current
@@ -449,6 +449,10 @@ func runPullCore(cmd *cobra.Command) error {
 			}
 		}
 	}
+	// upstream is the name to show. git gets the ref that the fetch writes: it
+	// resolves the short name to a local branch or a tag first.
+	upstream = fetchRemote + "/" + fetchBranch
+	upstreamRef := "refs/remotes/" + upstream
 	Dbg("pull: upstream=%s fetchRemote=%s fetchBranch=%s tracking=%v", upstream, fetchRemote, fetchBranch, hasTracking)
 
 	// 4) dirty check — refuse outright when unmerged paths remain.
@@ -591,7 +595,7 @@ func runPullCore(cmd *cobra.Command) error {
 				PreHEAD:     headRev(ctx, runner),
 			})
 		}
-		renderFetchOnlySummary(cmd, runner, upstream)
+		renderFetchOnlySummary(cmd, runner, upstreamRef)
 		announceStashRestored(cmd.ErrOrStderr(), labeler, branchLabel, stashedFiles)
 		emitPullJSON(cmd, pullResultJSON{Result: "fetch-only", Branch: current, Upstream: upstream, Base: baseOutcomes, Autostash: autostashJSON(stashed)})
 		return nil
@@ -601,7 +605,7 @@ func runPullCore(cmd *cobra.Command) error {
 	//    all, and refuse on diverged history unless the user has expressed
 	//    explicit consent (flag, .gk.yaml, or git config).
 	preHEAD := headRev(ctx, runner)
-	ahead, behind, abErr := computeAheadBehind(ctx, runner, upstream)
+	ahead, behind, abErr := computeAheadBehind(ctx, runner, upstreamRef)
 	if abErr != nil {
 		// Detection failed — preserve legacy behaviour rather than block.
 		Dbg("pull: ahead/behind detection failed: %v (falling through)", abErr)
@@ -649,7 +653,7 @@ func runPullCore(cmd *cobra.Command) error {
 		if stashed {
 			popStashBestEffort(ctx, runner)
 		}
-		printDivergenceRefusal(cmd.ErrOrStderr(), runner, ctx, upstream, ahead, behind)
+		printDivergenceRefusal(cmd.ErrOrStderr(), runner, ctx, upstreamRef, ahead, behind)
 		return errors.New("histories diverged: choose --rebase, --merge, or --fetch-only")
 	}
 
@@ -659,7 +663,7 @@ func runPullCore(cmd *cobra.Command) error {
 	//      of upstream, ff is safe; otherwise we cannot rule out a real
 	//      divergence and must refuse.
 	if abErr != nil && strategySource == "default" {
-		if !isFastForwardPossible(ctx, runner, upstream) {
+		if !isFastForwardPossible(ctx, runner, upstreamRef) {
 			if stashed {
 				popStashBestEffort(ctx, runner)
 			}
@@ -683,7 +687,7 @@ func runPullCore(cmd *cobra.Command) error {
 		strategy = pullStrategyFFOnly
 		ffOptimized = true
 		Dbg("pull: ff-possible — substituting merge --ff-only")
-	} else if abErr != nil && strategy == pullStrategyRebase && isFastForwardPossible(ctx, runner, upstream) {
+	} else if abErr != nil && strategy == pullStrategyRebase && isFastForwardPossible(ctx, runner, upstreamRef) {
 		// Detection failed; fall back to legacy ff probe.
 		strategy = pullStrategyFFOnly
 		ffOptimized = true
@@ -724,13 +728,13 @@ func runPullCore(cmd *cobra.Command) error {
 
 	// 8) integrate
 	fmt.Fprintf(os.Stderr, "%sintegrating %s (%s)...\n", labeler(branchLabel), upstream, strategy)
-	if err := executePullStrategy(ctx, client, runner, upstream, strategy, stashed); err != nil {
+	if err := executePullStrategy(ctx, client, runner, upstreamRef, strategy, stashed); err != nil {
 		return err
 	}
 
 	// Summary block: what came in, diffstat, one-line commit list.
 	postHEAD := headRev(ctx, runner)
-	renderPullSummary(cmd, runner, preHEAD, postHEAD, upstream, strategy, labeler(branchLabel))
+	renderPullSummary(cmd, runner, preHEAD, postHEAD, upstreamRef, strategy, labeler(branchLabel))
 
 	// 9) pop stash — BEFORE the success JSON: a pop conflict means the
 	// session is not cleanly updated, and a script that already read
@@ -913,6 +917,10 @@ func listRemotes(ctx context.Context, r git.Runner) []string {
 // (upstreamRef, fetchRemote, fetchBranch). Returns ok=false when no upstream
 // is configured (detached HEAD, branch without tracking, etc.) — in that
 // case the caller is responsible for falling back to a base branch.
+//
+// upstreamRef is a name that git resolves to the remote-tracking ref. It is
+// remotes/origin/main, not origin/main, when a local branch or a tag is also
+// called origin/main.
 func tryTrackingUpstream(ctx context.Context, runner git.Runner) (upstream, fetchRemote, fetchBranch string, ok bool) {
 	out, _, err := runner.Run(ctx, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 	if err != nil {
@@ -926,8 +934,16 @@ func tryTrackingUpstream(ctx context.Context, runner git.Runner) (upstream, fetc
 	// Reject malformed inputs where either side is empty ("origin/" or "/foo")
 	// — those values would propagate as empty refs and silently bypass the
 	// ahead/behind detection.
-	idx := strings.Index(tracking, "/")
-	remote, branch := tracking[:idx], tracking[idx+1:]
+	name := tracking
+	if strings.HasPrefix(tracking, "remotes/") {
+		// Either the longer form, or a remote that is called "remotes".
+		full, _, ferr := runner.Run(ctx, "rev-parse", "--symbolic-full-name", "@{u}")
+		if ferr != nil {
+			return "", "", "", false
+		}
+		name = strings.TrimPrefix(strings.TrimSpace(string(full)), "refs/remotes/")
+	}
+	remote, branch, _ := strings.Cut(name, "/")
 	if remote == "" || branch == "" {
 		return "", "", "", false
 	}
@@ -1065,7 +1081,8 @@ func gitFetchCommand(remote, branch string) string {
 // shows the local commits at risk (their SHA will be rewritten on rebase)
 // plus an upstream count, then enumerates the three resolution paths:
 // rebase, merge, or fetch-only.
-func printDivergenceRefusal(w io.Writer, runner git.Runner, ctx context.Context, upstream string, ahead, behind int) {
+func printDivergenceRefusal(w io.Writer, runner git.Runner, ctx context.Context, upstreamRef string, ahead, behind int) {
+	upstream := strings.TrimPrefix(upstreamRef, "refs/remotes/")
 	bold := color.New(color.Bold).SprintFunc()
 	yellow := color.YellowString
 	faint := color.New(color.Faint).SprintFunc()
@@ -1087,7 +1104,7 @@ func printDivergenceRefusal(w io.Writer, runner git.Runner, ctx context.Context,
 		fmt.Sprintf("--max-count=%d", pullCommitLimit),
 		"--topo-order",
 		"--pretty=format:%h %s",
-		upstream+"..HEAD",
+		upstreamRef+"..HEAD",
 	); err == nil {
 		lines := strings.Split(strings.TrimRight(string(commits), "\n"), "\n")
 		if len(lines) > 0 && lines[0] != "" {
@@ -1174,6 +1191,13 @@ func isFastForwardPossible(ctx context.Context, runner git.Runner, upstream stri
 // executePullStrategy runs the chosen integration strategy and maps conflicts
 // to ConflictError so the caller can os.Exit with the right code.
 func executePullStrategy(ctx context.Context, client *git.Client, runner *git.ExecRunner, upstream, strategy string, stashed bool) error {
+	// git copies the name into merge commits and conflict markers, so give it
+	// the shortest one that still resolves to this ref.
+	if strings.HasPrefix(upstream, "refs/remotes/") {
+		if out, _, err := runner.Run(ctx, "rev-parse", "--abbrev-ref", upstream); err == nil {
+			upstream = strings.TrimSpace(string(out))
+		}
+	}
 	switch strategy {
 	case pullStrategyFFOnly:
 		stdout, stderr, err := runner.Run(ctx, "merge", "--ff-only", upstream)
@@ -1594,7 +1618,7 @@ func renderPullVerbosePlan(w io.Writer, plan pullPlan) {
 // headline names whose status it is. Detail lines (commit list, diffstat)
 // stay unprefixed; they indent under their headline.
 //
-// upstream is the post-fetch remote-tracking ref (e.g. "origin/main").
+// upstream is the post-fetch remote-tracking ref (e.g. "refs/remotes/origin/main").
 // Rebase rewrites the SHAs of any local commits that were ahead, so pre
 // (the local tip before integration) is no longer an ancestor of post —
 // pre..post would then span both the newly-fetched upstream commits and
@@ -1679,13 +1703,14 @@ func renderPullSummary(cmd *cobra.Command, runner git.Runner, pre, post, upstrea
 // renderPullSummary. After a fetch-only run we cannot describe "what
 // integrated" (nothing did), so instead we surface how many upstream
 // commits are now waiting locally and hint at the follow-up command.
-func renderFetchOnlySummary(cmd *cobra.Command, runner git.Runner, upstream string) {
+func renderFetchOnlySummary(cmd *cobra.Command, runner git.Runner, upstreamRef string) {
+	upstream := strings.TrimPrefix(upstreamRef, "refs/remotes/")
 	ctx := cmd.Context()
 	out := cmd.ErrOrStderr()
 	faint := color.New(color.Faint).SprintFunc()
 
 	// rev-list --left-right --count HEAD...upstream prints "ahead\tbehind".
-	raw, _, err := runner.Run(ctx, "rev-list", "--left-right", "--count", "HEAD..."+upstream)
+	raw, _, err := runner.Run(ctx, "rev-list", "--left-right", "--count", "HEAD..."+upstreamRef)
 	if err != nil {
 		fmt.Fprintln(out, "fetched; integrate with `gk pull`")
 		return

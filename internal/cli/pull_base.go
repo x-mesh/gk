@@ -134,7 +134,7 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 	oldSHA := strings.TrimSpace(string(oldOut))
 	outcome.Pre = oldSHA
 
-	newOut, _, err := runner.Run(ctx, "rev-parse", "--verify", "--quiet", remoteRef)
+	newOut, _, err := runner.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/"+remoteRef)
 	if err != nil {
 		printNote(w, fmt.Sprintf("base '%s' not synced — '%s' does not exist after fetch", branch, remoteRef))
 		outcome.Result = "skipped-no-remote"
@@ -175,7 +175,7 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 		// The fix is push, not pull.
 		if _, _, rerr := runner.Run(ctx, "merge-base", "--is-ancestor", newSHA, oldSHA); rerr == nil {
 			summary := fmt.Sprintf("base '%s' ahead of %s — local commits not pushed", branch, remoteRef)
-			if n := countRevs(ctx, runner, remoteRef+".."+branch); n > 0 {
+			if n := countRevs(ctx, runner, newSHA+".."+oldSHA); n > 0 {
 				summary = fmt.Sprintf("base '%s' ahead of %s — %d commit%s not pushed", branch, remoteRef, n, plural(n))
 			}
 			printNote(w, appendEasyLine([]string{
@@ -188,7 +188,7 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 		// Neither tip is an ancestor of the other → genuine divergence:
 		// commits on both sides, reconcile by switching to it and pulling.
 		summary := fmt.Sprintf("base '%s' diverged from %s — local and remote both moved", branch, remoteRef)
-		if a, b := countAheadBehind(ctx, runner, branch, remoteRef); a > 0 || b > 0 {
+		if a, b := countAheadBehind(ctx, runner, oldSHA, newSHA); a > 0 || b > 0 {
 			summary = fmt.Sprintf("base '%s' diverged from %s — %d local, %d remote", branch, remoteRef, a, b)
 		}
 		printNote(w, appendEasyLine([]string{

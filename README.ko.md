@@ -232,7 +232,7 @@ gk ship --dry-run          # squash/version/changelog/tag/push 플랜 미리보�
 
 | 명령어 | 설명 |
 |---|---|
-| `gk doctor` | 환경 상태 보고 (git/pager/editor/config/hooks/gitleaks/backup-refs); `--ai` 또는 `--verbose`로 AI 프로바이더 행 추가; `--json` for CI |
+| `gk doctor` | 환경 상태 보고 (git/pager/editor/config/hooks/gitleaks/backup-refs); `--ai` 또는 `--verbose`로 AI 프로바이더 행 추가; `--fix`는 발견된 항목을 하나씩 짚으며 고칠지 물음; `--json` for CI |
 | `gk update [--check] [--force] [--to <vX.Y.Z>]` | self-update. `os.Executable()` 결과로 brew / `install.sh` / `go install`을 구분해 분기합니다. brew → `brew upgrade x-mesh/tap/gk` 위임(바이너리가 Caskroom 아래라면 `--cask` 자동 추가 — v0.55부터 tap이 formula→cask로 이전됨); manual → 릴리즈에서 `gk_<os>_<arch>.tar.gz` 받아 `checksums.txt`로 검증 후 atomic rename(필요 시 sudo escalate, 이전 바이너리는 `.bak` 백업); go-install → `go install …@latest` 명령 출력. `--check`는 다운로드 없이 비교만 (새 버전 있으면 exit 1), `--to`는 manual 설치에서 특정 태그 핀 |
 | `gk init [--only <target>] [--kiro] [--ai-gitignore] [--force]` | 프로젝트 분석 후 `.gitignore`와 `.gk.yaml`을 한 번에 스캐폴드. `--only gitignore\|config\|ai`로 범위 제한; `--kiro`는 `.kiro/steering/` 작성; `--ai-gitignore`는 확인 후 설정된 AI provider에 추가 ignore 패턴을 요청. 인터랙티브 huh 폼이 로컬 플랜을 미리 보여줌 |
 | `gk config init [--force] [--out <path>]` | `$XDG_CONFIG_HOME/gk/config.yaml`에 주석 달린 YAML 템플릿 스캐폴드 (첫 `gk` 실행 시 자동 생성; `GK_NO_AUTO_CONFIG=1`로 비활성화). `gk init config` 별칭은 호환용으로 유지 |

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `gk merge --into <branch>` no longer moves a branch that an unfinished rebase or bisect in another worktree uses. Before, it moved the branch, and `git rebase --continue` in that worktree then failed to update it. gk now refuses and names the worktree, as `git branch -f` does. `gk promote`, `gk land --to`, and the base branch of `gk ship` have the same check. If gk cannot read the worktrees, it stops instead of moving the branch.
+- Two runs that move a branch in the same second no longer share one backup ref. Before, the run that lost the race deleted the backup of the run that won, and a move of `feat-a` overwrote the backup of `feat/a`.
+- `gk timemachine` and `gk doctor` list every backup that gk writes. Before, they left out the backups of `gk merge --into`, `gk ship`, `gk follow`, `gk do`, and `gk commit --abort`.
+
 ## [0.173.1] - 2026-12-30
 
 ### Changed

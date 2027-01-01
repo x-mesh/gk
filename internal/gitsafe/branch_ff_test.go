@@ -177,3 +177,113 @@ func TestBranchFF_BlockedWhenCheckedOutElsewhere(t *testing.T) {
 		t.Errorf("feature tip = %s, want unchanged %s", got, sha1)
 	}
 }
+
+func TestBranchFF_BlockedWhileRebased(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.WriteFile("f", "0\n")
+	repo.Commit("base")
+	wt := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "-b", "feature", wt)
+	linked := testutil.Attach(t, wt)
+	linked.WriteFile("f", "feature\n")
+	tip := linked.Commit("feature")
+	repo.WriteFile("f", "main\n")
+	repo.Commit("main")
+	if out, err := linked.TryGit("rebase", "main"); err == nil {
+		t.Fatalf("rebase did not stop: %s", out)
+	}
+	next := repo.RunGit("commit-tree", "feature^{tree}", "-p", "feature", "-m", "next")
+
+	res, err := BranchFF(context.Background(), &git.ExecRunner{Dir: repo.Dir}, fixedTime(), "merge", "feature", next)
+	if err != nil || res.Outcome != FFBlocked {
+		t.Fatalf("BranchFF = %+v, %v; want FFBlocked", res, err)
+	}
+	if !strings.Contains(res.Reason, "rebase") || !strings.Contains(res.Reason, "linked") {
+		t.Errorf("Reason = %q, want the operation and the worktree", res.Reason)
+	}
+	if got := repo.RunGit("rev-parse", "refs/heads/feature"); got != tip {
+		t.Errorf("feature tip = %s, want unchanged %s", got, tip)
+	}
+}
+
+// failRunner fails the git calls that fail selects.
+type failRunner struct {
+	git.Runner
+	fail func(args []string) bool
+}
+
+func (f failRunner) Run(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	if f.fail(args) {
+		return nil, []byte("injected"), &git.ExitError{Code: 128, Args: args, Stderr: "injected"}
+	}
+	return f.Runner.Run(ctx, args...)
+}
+
+func TestBranchFF_ErrorWhenWorktreesAreUnknown(t *testing.T) {
+	for _, call := range []string{"worktree list", "--git-common-dir"} {
+		t.Run(call, func(t *testing.T) {
+			repo := testutil.NewRepo(t)
+			repo.RunGit("branch", "feature")
+			tip := repo.RunGit("rev-parse", "feature")
+			repo.WriteFile("b", "2\n")
+			next := repo.Commit("next")
+			r := failRunner{&git.ExecRunner{Dir: repo.Dir}, func(args []string) bool {
+				return strings.Contains(strings.Join(args, " "), call)
+			}}
+			res, err := BranchFF(context.Background(), r, fixedTime(), "ship", "feature", next)
+			if err == nil || res.Outcome != FFError {
+				t.Errorf("BranchFF = %+v, %v; want FFError", res, err)
+			}
+			if got := repo.RunGit("rev-parse", "refs/heads/feature"); got != tip {
+				t.Errorf("feature tip = %s, want unchanged %s", got, tip)
+			}
+		})
+	}
+}
+
+// feat/a and feat-a share one backup name, so the second move in a second must
+// take another name and leave the first backup alone.
+func TestBranchFF_KeepsBackupOfSameSecond(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	runner := &git.ExecRunner{Dir: repo.Dir}
+	backups := map[string]string{}
+	for _, b := range []string{"feat/a", "feat-a"} {
+		tip := repo.RunGit("commit-tree", "main^{tree}", "-p", "main", "-m", b)
+		repo.RunGit("branch", b, tip)
+		next := repo.RunGit("commit-tree", "main^{tree}", "-p", tip, "-m", "next")
+		res, err := BranchFF(context.Background(), runner, fixedTime(), "merge", b, next)
+		if err != nil || res.Outcome != FFOk {
+			t.Fatalf("BranchFF(%s) = %+v, %v", b, res, err)
+		}
+		backups[res.BackupRef] = tip
+	}
+	if len(backups) != 2 {
+		t.Fatalf("backups = %v, want two names", backups)
+	}
+	for ref, tip := range backups {
+		if got := repo.RunGit("rev-parse", ref); got != tip {
+			t.Errorf("%s = %s, want %s", ref, got, tip)
+		}
+	}
+}
+
+// A move that fails removes its own backup only.
+func TestBranchFF_RollbackKeepsOtherBackup(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.RunGit("branch", "feature")
+	tip := repo.RunGit("rev-parse", "feature")
+	repo.WriteFile("b", "2\n")
+	next := repo.Commit("next")
+	other := BackupRefName("merge", "feature", fixedTime()())
+	repo.RunGit("update-ref", other, tip)
+
+	r := failRunner{&git.ExecRunner{Dir: repo.Dir}, func(args []string) bool {
+		return args[0] == "update-ref" && args[1] == "-m"
+	}}
+	if res, err := BranchFF(context.Background(), r, fixedTime(), "merge", "feature", next); err == nil {
+		t.Fatalf("BranchFF = %+v, want an error", res)
+	}
+	if got := repo.RunGit("for-each-ref", "--format=%(refname)", "refs/gk/"); got != other {
+		t.Errorf("refs = %q, want only %q", got, other)
+	}
+}

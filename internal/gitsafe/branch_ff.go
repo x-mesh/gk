@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/gitstate"
 )
 
 // FFOutcome classifies the result of a BranchFF call. Callers map it to their
@@ -24,8 +25,8 @@ const (
 	// backup was written.
 	FFUpToDate
 	// FFBlocked: the move was refused as a precondition, not an error — newSHA
-	// is not a descendant of the branch tip (diverged or ahead), or the branch
-	// is checked out in a worktree. Result.Reason explains which.
+	// is not a descendant of the branch tip (diverged or ahead), or a worktree
+	// has the branch checked out, rebases it, or bisects from it. Result.Reason explains which.
 	FFBlocked
 	// FFError: an unexpected git failure occurred; the returned error is non-nil.
 	FFError
@@ -54,13 +55,14 @@ type BranchFFResult struct {
 //  1. classify — resolve the branch's current tip (oldSHA) and compare to
 //     newSHA: equal → FFUpToDate; oldSHA is an ancestor of newSHA → proceed;
 //     otherwise → FFBlocked (not fast-forwardable).
-//  2. guard — refuse (FFBlocked) when the branch is checked out in any
-//     worktree. `git branch -f` refuses this for free; a bare `update-ref`
-//     would silently desync that worktree's index, so the guard is restored
-//     here explicitly.
-//  3. backup — write refs/gk/<kind>-backup/<branch>/<unix> at oldSHA BEFORE the
+//  2. guard — refuse (FFBlocked) when any worktree has the branch checked out,
+//     rebases it, or bisects from it. `git branch -f` refuses this for free; a
+//     bare `update-ref` would silently desync that worktree's index, or leave a
+//     rebase that cannot finish, so the guard is restored here explicitly. When
+//     the worktrees cannot be read, nothing moves (FFError).
+//  3. backup — create refs/gk/<kind>-backup/<branch>/<unix> at oldSHA BEFORE the
 //     move, so the previous tip is always recoverable via gk timemachine /
-//     git reset.
+//     git reset. An existing backup is never overwritten (see createBackupRef).
 //  4. move — `update-ref <ref> newSHA oldSHA`, a compare-and-swap that fails
 //     loudly if a concurrent process moved the ref (no silent overwrite, unlike
 //     `git branch -f`). On failure the backup ref is rolled back.
@@ -99,19 +101,25 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 		return res, nil
 	}
 
-	// 2. worktree guard — never move a ref another worktree has checked out.
-	if path, werr := branchCheckoutPath(ctx, runner, branch); werr == nil && path != "" {
+	// 2. worktree guard — never move a ref that a worktree uses.
+	inUse, werr := branchInUse(ctx, runner, branch)
+	if werr != nil {
+		res.Outcome = FFError
+		res.Reason = "read worktrees"
+		return res, fmt.Errorf("branch-ff: check the worktrees of %s: %w", branch, werr)
+	}
+	if inUse != "" {
 		res.Outcome = FFBlocked
-		res.Reason = fmt.Sprintf("%s is checked out in %s", branch, path)
+		res.Reason = inUse
 		return res, nil
 	}
 
 	// 3. backup before the move.
-	backupRef := BackupRefName(kind, branch, now())
-	if _, stderr, berr := runner.Run(ctx, "update-ref", backupRef, oldSHA); berr != nil {
+	backupRef, berr := createBackupRef(ctx, runner, kind, branch, oldSHA, now())
+	if berr != nil {
 		res.Outcome = FFError
 		res.Reason = "write backup ref"
-		return res, fmt.Errorf("branch-ff: backup %s: %s: %w", backupRef, strings.TrimSpace(string(stderr)), berr)
+		return res, fmt.Errorf("branch-ff: %w", berr)
 	}
 
 	// 4. compare-and-swap move; roll the backup ref back if it fails.
@@ -192,29 +200,74 @@ func pruneBackupRefs(ctx context.Context, runner git.Runner, now func() time.Tim
 	return deleted
 }
 
-// branchCheckoutPath returns the worktree path where branch is checked out, or
-// "" when it is not checked out anywhere. Parses `git worktree list
-// --porcelain`, whose records pair a `worktree <path>` line with a `branch
-// refs/heads/<name>` line (detached worktrees emit `detached` instead and are
-// skipped).
-func branchCheckoutPath(ctx context.Context, runner git.Runner, branch string) (string, error) {
+// maxBackupNames bounds the search for a free backup name. Each taken name is
+// another move of the same branch name within as many seconds.
+const maxBackupNames = 30
+
+// createBackupRef creates a backup ref for branch at sha and returns its name.
+// The name has one-second resolution, and "feat/a" and "feat-a" share it, so a
+// name can be taken already. The ref is created only if it does not exist, and
+// a taken name moves on to the next second. The caller therefore owns the ref
+// that it gets, and can delete it without deleting the backup of another run.
+func createBackupRef(ctx context.Context, runner git.Runner, kind, branch, sha string, at time.Time) (string, error) {
+	for i := 0; i < maxBackupNames; i++ {
+		ref := BackupRefName(kind, branch, at.Add(time.Duration(i)*time.Second))
+		// The empty old value makes update-ref fail when the ref exists.
+		_, stderr, err := runner.Run(ctx, "update-ref", ref, sha, "")
+		if err == nil {
+			return ref, nil
+		}
+		if _, _, verr := runner.Run(ctx, "rev-parse", "--verify", "--quiet", ref); verr != nil {
+			return "", fmt.Errorf("backup %s: %s: %w", ref, strings.TrimSpace(string(stderr)), err)
+		}
+	}
+	return "", fmt.Errorf("backup of %s: the names of the next %d seconds are all taken", branch, maxBackupNames)
+}
+
+// branchInUse says how a worktree uses branch, or returns "" when none does.
+// `git worktree list` shows only a checkout: a worktree that is in the middle of
+// a rebase or a bisect is listed as detached, so those are looked up separately.
+func branchInUse(ctx context.Context, runner git.Runner, branch string) (string, error) {
 	out, stderr, err := runner.Run(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
 		return "", fmt.Errorf("worktree list: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
 	target := "refs/heads/" + branch
-	curPath := ""
+	mainPath, curPath := "", ""
 	for _, line := range strings.Split(string(out), "\n") {
 		switch {
 		case strings.HasPrefix(line, "worktree "):
 			curPath = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			if mainPath == "" {
+				mainPath = curPath
+			}
 		case strings.HasPrefix(line, "branch "):
 			if strings.TrimSpace(strings.TrimPrefix(line, "branch ")) == target {
-				return curPath, nil
+				return fmt.Sprintf("%s is checked out in %s", branch, curPath), nil
 			}
 		}
 	}
-	return "", nil
+
+	out, stderr, err = runner.Run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", fmt.Errorf("git common dir: %s: %w", strings.TrimSpace(string(stderr)), err)
+	}
+	commonDir := strings.TrimSpace(string(out))
+	if commonDir == "" {
+		return "", fmt.Errorf("git common dir: empty answer")
+	}
+	hold, err := gitstate.FindBranchHold(commonDir, branch)
+	if err != nil {
+		return "", fmt.Errorf("read the operation state: %w", err)
+	}
+	if hold == nil {
+		return "", nil
+	}
+	path := hold.Worktree
+	if path == "" {
+		path = mainPath
+	}
+	return fmt.Sprintf("%s is in use by an unfinished %s in %s — finish or abort it first", branch, hold.Op, path), nil
 }
 
 func shortSHA(s string) string {

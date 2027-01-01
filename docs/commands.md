@@ -897,6 +897,9 @@ When `--into <branch>` is given, gk first looks for a worktree that has
   - Conflict case: gk refuses with a hint to materialize a worktree
     (`gk worktree add <path> <receiver>`) and resolve interactively.
   - `--squash` is currently only supported on the worktree path.
+  - If an unfinished rebase or bisect in any worktree uses `<branch>`, gk
+    refuses and names that worktree. Finish or abort the operation there first.
+    `gk ship` refuses in the same way when it would move the base branch.
 
 ### Next-step hints
 
@@ -4168,7 +4171,7 @@ gk timemachine list-backups [flags]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--json` | `false` | Emit NDJSON |
-| `--kind <name>` | `""` | Filter by kind: `undo`, `wipe`, `timemachine`, `forget`, `ai-commit` |
+| `--kind <name>` | `""` | Filter by kind: `undo`, `wipe`, `timemachine`, `forget`, `ai-commit`, `ai-commit-abort`, `merge`, `ship`, `follow`, `do` |
 
 #### Examples
 

@@ -41,7 +41,8 @@ func TestTryTrackingUpstream_LongName(t *testing.T) {
 		fake := &git.FakeRunner{
 			Responses: map[string]git.FakeResponse{
 				"rev-parse --abbrev-ref --symbolic-full-name @{u}": {Stdout: "remotes/origin/feat/x\n"},
-				"rev-parse --symbolic-full-name @{u}":              {Stdout: full + "\n"},
+				"symbolic-ref --quiet HEAD":                        {Stdout: "refs/heads/x\n"},
+				"for-each-ref --format=%(upstream) refs/heads/x":   {Stdout: full + "\n"},
 			},
 		}
 		upstream, fr, fb, ok := tryTrackingUpstream(context.Background(), fake)

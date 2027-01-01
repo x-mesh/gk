@@ -919,30 +919,33 @@ func listRemotes(ctx context.Context, r git.Runner) []string {
 // case the caller is responsible for falling back to a base branch.
 //
 // upstreamRef is a name that git resolves to the remote-tracking ref. It is
-// remotes/origin/main, not origin/main, when a local branch or a tag is also
-// called origin/main.
+// longer than origin/main when a local branch or a tag is also called that.
 func tryTrackingUpstream(ctx context.Context, runner git.Runner) (upstream, fetchRemote, fetchBranch string, ok bool) {
 	out, _, err := runner.Run(ctx, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 	if err != nil {
 		return "", "", "", false
 	}
 	tracking := strings.TrimSpace(string(out))
-	if tracking == "" || tracking == "@{u}" || !strings.Contains(tracking, "/") {
+	name := tracking
+	if tracking == "" || strings.HasPrefix(tracking, "remotes/") || strings.HasPrefix(tracking, "refs/") {
+		// git prints a longer name, or nothing, when local refs hide the short
+		// one. A remote can also be called "remotes" or "refs".
+		full := currentUpstreamRef(ctx, runner)
+		if !strings.HasPrefix(full, "refs/remotes/") {
+			return "", "", "", false
+		}
+		name = strings.TrimPrefix(full, "refs/remotes/")
+		if tracking == "" {
+			tracking = full
+		}
+	}
+	if tracking == "@{u}" || !strings.Contains(tracking, "/") {
 		return "", "", "", false
 	}
 	// tracking = "origin/feat/foo" → fetchRemote="origin", fetchBranch="feat/foo"
 	// Reject malformed inputs where either side is empty ("origin/" or "/foo")
 	// — those values would propagate as empty refs and silently bypass the
 	// ahead/behind detection.
-	name := tracking
-	if strings.HasPrefix(tracking, "remotes/") {
-		// Either the longer form, or a remote that is called "remotes".
-		full, _, ferr := runner.Run(ctx, "rev-parse", "--symbolic-full-name", "@{u}")
-		if ferr != nil {
-			return "", "", "", false
-		}
-		name = strings.TrimPrefix(strings.TrimSpace(string(full)), "refs/remotes/")
-	}
 	remote, branch, _ := strings.Cut(name, "/")
 	if remote == "" || branch == "" {
 		return "", "", "", false
@@ -1193,7 +1196,7 @@ func isFastForwardPossible(ctx context.Context, runner git.Runner, upstream stri
 func executePullStrategy(ctx context.Context, client *git.Client, runner *git.ExecRunner, upstream, strategy string, stashed bool) error {
 	// git copies the name into merge commits and conflict markers, so give it
 	// the shortest one that still resolves to this ref.
-	if strings.HasPrefix(upstream, "refs/remotes/") {
+	if strings.HasPrefix(upstream, "refs/") {
 		if out, _, err := runner.Run(ctx, "rev-parse", "--abbrev-ref", upstream); err == nil {
 			upstream = strings.TrimSpace(string(out))
 		}

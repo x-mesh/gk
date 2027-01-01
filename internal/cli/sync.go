@@ -211,10 +211,10 @@ func runSyncCore(cmd *cobra.Command) error {
 		)
 	}
 
-	// Integration source is the *local* base ref. git resolves bare
-	// `main` against refs/heads/main, never refs/remotes/origin/main —
-	// keep it bare so the rest of executePullStrategy renders cleanly.
-	integrationRef, integrationName := base, base
+	// Integration source is the *local* base ref, never
+	// refs/remotes/origin/main. The full name keeps git from picking a tag
+	// called main; integrationName is the name to show.
+	integrationRef, integrationName := "refs/heads/"+base, base
 
 	// --fetch / --fetch-only: refresh <remote>/<base> and fast-forward
 	// the local base ref. Fast-forward only — if local base has diverged
@@ -253,7 +253,7 @@ func runSyncCore(cmd *cobra.Command) error {
 	}
 
 	if fetchOnly {
-		if integrationRef == base {
+		if integrationName == base {
 			renderSyncFetchOnly(cmd, runner, base, remote, currentBranch)
 		}
 		return nil
@@ -261,7 +261,7 @@ func runSyncCore(cmd *cobra.Command) error {
 
 	// Stale-base detection — informational. Printed before integration
 	// so the user understands what `local <base>` they're rebasing onto.
-	if integrationRef == base {
+	if integrationName == base {
 		if staleHint := buildStaleBaseHint(ctx, runner, base, remote); staleHint != "" {
 			fmt.Fprintln(cmd.ErrOrStderr(), staleHint)
 		}
@@ -319,7 +319,7 @@ func runSyncCore(cmd *cobra.Command) error {
 	// Self-FF (always-on): if origin/<self> is strictly ahead of local self,
 	// fast-forward first. Catches the multi-machine push case without
 	// requiring a separate command. Diverged refs are skipped silently.
-	selfFFPre, selfFFPost := tryAdvanceSelfFF(ctx, runner, currentBranch)
+	selfFFPre, selfFFPost := tryAdvanceSelfFF(ctx, runner)
 
 	// preHEAD is captured AFTER self-FF so the integration count
 	// (`rev-list --count preHEAD..postHEAD`) reflects only what the
@@ -411,7 +411,7 @@ func buildStaleBaseHint(ctx context.Context, runner git.Runner, base, remote str
 	if !git.RefExists(ctx, runner, "refs/remotes/"+upstream) {
 		return ""
 	}
-	out, _, err := runner.Run(ctx, "rev-list", "--left-right", "--count", "refs/heads/"+base+"..."+upstream)
+	out, _, err := runner.Run(ctx, "rev-list", "--left-right", "--count", "refs/heads/"+base+"...refs/remotes/"+upstream)
 	if err != nil {
 		return ""
 	}
@@ -457,9 +457,9 @@ func buildStaleBaseHint(ctx context.Context, runner git.Runner, base, remote str
 // (a) the upstream ref exists and (b) HEAD is strictly an ancestor.
 // Returns the (pre, post) short SHAs when an FF actually moved HEAD.
 // On any failure or skip, returns empty strings.
-func tryAdvanceSelfFF(ctx context.Context, runner git.Runner, branch string) (string, string) {
-	upstream, _ := upstreamOf(ctx, runner, branch)
-	if upstream == "" {
+func tryAdvanceSelfFF(ctx context.Context, runner git.Runner) (string, string) {
+	upstream := currentUpstreamRef(ctx, runner)
+	if upstream == "" || !git.RefExists(ctx, runner, upstream) {
 		return "", ""
 	}
 	if equalRefs(ctx, runner, "HEAD", upstream) {
@@ -553,7 +553,7 @@ func renderSyncFetchOnly(cmd *cobra.Command, runner git.Runner, base, remote, cu
 	ctx := cmd.Context()
 	out := cmd.ErrOrStderr()
 	faint := color.New(color.Faint).SprintFunc()
-	raw, _, err := runner.Run(ctx, "rev-list", "--left-right", "--count", "HEAD..."+base)
+	raw, _, err := runner.Run(ctx, "rev-list", "--left-right", "--count", "HEAD...refs/heads/"+base)
 	if err != nil {
 		fmt.Fprintln(out, "fetched; integrate with `gk sync`")
 		return
@@ -675,7 +675,10 @@ func runSyncLegacy(cmd *cobra.Command) error {
 		}
 	}
 
-	up, _ := upstreamOf(ctx, runner, currentBranch)
+	up := currentUpstreamRef(ctx, runner)
+	if up != "" && !git.RefExists(ctx, runner, up) {
+		up = ""
+	}
 	rep, err := syncOne(ctx, runner, currentBranch, up, true)
 	if err != nil {
 		var de *DivergedError
@@ -723,13 +726,20 @@ func fetchRemotes(ctx context.Context, r git.Runner, remote string) error {
 	return nil
 }
 
-// upstreamOf returns the short upstream ref for a branch, or "" when unset.
-func upstreamOf(ctx context.Context, r git.Runner, branch string) (string, error) {
-	stdout, _, err := r.Run(ctx, "rev-parse", "--abbrev-ref", "--symbolic-full-name", branch+"@{upstream}")
+// currentUpstreamRef returns the full name of the configured upstream of the
+// current branch, or "" when there is none. The ref may be missing locally.
+// @{upstream} does not resolve when local branches are called both origin/main
+// and remotes/origin/main.
+func currentUpstreamRef(ctx context.Context, r git.Runner) string {
+	head, _, err := r.Run(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
-		return "", nil
+		return ""
 	}
-	return strings.TrimSpace(string(stdout)), nil
+	out, _, err := r.Run(ctx, "for-each-ref", "--format=%(upstream)", strings.TrimSpace(string(head)))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // resolveShortSHA returns a 7-char abbreviated SHA via git rev-parse.
@@ -783,6 +793,7 @@ func equalRefs(ctx context.Context, r git.Runner, a, b string) bool {
 // writeSyncReport renders the legacy report table (used by --upstream-only).
 func writeSyncReport(w interface{ Write(p []byte) (int, error) }, reports []syncReport) {
 	for _, r := range reports {
+		r.Upstream = strings.TrimPrefix(strings.TrimPrefix(r.Upstream, "refs/remotes/"), "refs/heads/")
 		switch r.Status {
 		case "up-to-date":
 			fmt.Fprintf(w, "= %-28s up to date (%s)\n", r.Branch, r.Upstream)

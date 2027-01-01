@@ -114,29 +114,20 @@ func setupTrackingDownstream(t *testing.T) (*testutil.Repo, *testutil.Repo) {
 }
 
 // ---------------------------------------------------------------------------
-// Unit — upstreamOf (still used by the --upstream-only legacy path)
+// Unit — currentUpstreamRef
 // ---------------------------------------------------------------------------
 
-func TestUpstreamOf_NoUpstream(t *testing.T) {
+func TestCurrentUpstreamRef(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
-
-	got, _ := upstreamOf(context.Background(), execRunnerFor(repo), "main")
-	if got != "" {
+	if got := currentUpstreamRef(context.Background(), execRunnerFor(repo)); got != "" {
 		t.Errorf("expected empty for no upstream, got %q", got)
 	}
-}
 
-func TestUpstreamOf_WithUpstream(t *testing.T) {
 	_, downstream := setupTrackingDownstream(t)
-
-	got, err := upstreamOf(context.Background(), execRunnerFor(downstream), "main")
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if got != "origin/main" {
-		t.Errorf("got %q, want origin/main", got)
+	if got := currentUpstreamRef(context.Background(), execRunnerFor(downstream)); got != "refs/remotes/origin/main" {
+		t.Errorf("got %q, want refs/remotes/origin/main", got)
 	}
 }
 

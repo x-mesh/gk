@@ -193,3 +193,162 @@ func TestRefresh_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
 		}
 	}
 }
+
+// remoteNameShadows are the sets of local branches that hide refs/remotes/origin/main.
+var remoteNameShadows = map[string][]string{
+	"none":  nil,
+	"short": {"origin/main"},
+	"both":  {"origin/main", "remotes/origin/main"},
+}
+
+func TestPull_IgnoresBothShortRemoteNames(t *testing.T) {
+	for _, flag := range []string{"", "merge"} {
+		t.Run("flag="+flag, func(t *testing.T) {
+			upstream, downstream := setupFeatureFromMain(t)
+			remoteTip := advanceRemoteMain(t, upstream, downstream)
+			for _, name := range remoteNameShadows["both"] {
+				shadowRemoteRef(t, downstream, "branch", name)
+			}
+			downstream.Checkout("main")
+			cmd := pullCoreCmd(t, downstream.Dir)
+			check := "HEAD"
+			if flag != "" {
+				downstream.WriteFile("local.txt", "local\n")
+				downstream.Commit("local")
+				if err := cmd.Flags().Set(flag, "true"); err != nil {
+					t.Fatal(err)
+				}
+				check = "HEAD^2"
+			}
+			buf := &bytes.Buffer{}
+			cmd.SetErr(buf)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("pull: %v\n%s", err, buf)
+			}
+			if got := downstream.RunGit("rev-parse", check); got != remoteTip {
+				t.Errorf("%s = %s, want the remote main %s\n%s", check, got, remoteTip, buf)
+			}
+			if strings.Contains(buf.String(), "missing locally") {
+				t.Errorf("the remote-tracking ref is not missing:\n%s", buf)
+			}
+		})
+	}
+}
+
+func TestSync_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
+	t.Setenv(deprecationEnvVar, "1")
+	for shadow, names := range remoteNameShadows {
+		setup := func(t *testing.T) (*testutil.Repo, string) {
+			upstream, downstream := setupFeatureFromMain(t)
+			remoteTip := advanceRemoteMain(t, upstream, downstream)
+			for _, name := range names {
+				shadowRemoteRef(t, downstream, "branch", name)
+			}
+			downstream.RunGit("fetch", "-q", "origin")
+			return downstream, remoteTip
+		}
+		run := func(t *testing.T, repo *testutil.Repo, args ...string) string {
+			root, buf := buildSyncCmd(repo.Dir, args...)
+			if err := root.Execute(); err != nil {
+				t.Fatalf("sync: %v\n%s", err, buf)
+			}
+			return stripped(buf.String())
+		}
+
+		t.Run(shadow+" self fast-forward", func(t *testing.T) {
+			repo, remoteTip := setup(t)
+			repo.RunGit("config", "branch.feat/x.remote", "origin")
+			repo.RunGit("config", "branch.feat/x.merge", "refs/heads/main")
+			out := run(t, repo, "--base", "main")
+			if got := repo.RunGit("rev-parse", "HEAD"); got != remoteTip {
+				t.Errorf("HEAD = %s, want the remote main %s\n%s", got, remoteTip, out)
+			}
+		})
+		t.Run(shadow+" upstream only", func(t *testing.T) {
+			repo, remoteTip := setup(t)
+			repo.Checkout("main")
+			out := run(t, repo, "--upstream-only")
+			if got := repo.RunGit("rev-parse", "refs/heads/main"); got != remoteTip {
+				t.Errorf("main = %s, want the remote main %s\n%s", got, remoteTip, out)
+			}
+			if !strings.Contains(out, "(origin/main)") {
+				t.Errorf("want the short upstream name:\n%s", out)
+			}
+		})
+		t.Run(shadow+" stale base", func(t *testing.T) {
+			repo, _ := setup(t)
+			// main equals the decoys, and differs from the remote main.
+			repo.Checkout("main")
+			repo.WriteFile("local.txt", "local\n")
+			repo.Commit("local")
+			for _, name := range names {
+				repo.RunGit("branch", "-f", name, "main")
+			}
+			repo.Checkout("feat/x")
+			if out := run(t, repo, "--base", "main"); !strings.Contains(out, "↑1 local · ↓1 origin") {
+				t.Errorf("want the distance to the remote main:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestSyncUpstreamOnly_MissingTrackingRef(t *testing.T) {
+	_, downstream := setupFeatureFromMain(t)
+	downstream.Checkout("main")
+	downstream.RunGit("update-ref", "-d", "refs/remotes/origin/main")
+	root, buf := buildSyncCmd(downstream.Dir, "--upstream-only", "--no-fetch")
+	if err := root.Execute(); err != nil {
+		t.Fatalf("sync: %v\n%s", err, buf)
+	}
+	if !strings.Contains(buf.String(), "no upstream") {
+		t.Errorf("want the no-upstream report:\n%s", buf)
+	}
+}
+
+// git resolves main to a tag of that name before the branch.
+func TestSync_IgnoresTagNamedLikeBase(t *testing.T) {
+	setup := func(t *testing.T) (*testutil.Repo, string) {
+		_, repo := setupFeatureFromMain(t)
+		repo.RunGit("tag", "main")
+		tip := repo.RunGit("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "new main")
+		repo.RunGit("update-ref", "refs/heads/main", tip)
+		return repo, tip
+	}
+	t.Run("integrate", func(t *testing.T) {
+		repo, tip := setup(t)
+		root, buf := buildSyncCmd(repo.Dir, "--base", "main")
+		if err := root.Execute(); err != nil {
+			t.Fatalf("sync: %v\n%s", err, buf)
+		}
+		if got := repo.RunGit("rev-parse", "HEAD"); got != tip {
+			t.Errorf("HEAD = %s, want the branch main %s\n%s", got, tip, buf)
+		}
+		if strings.Contains(buf.String(), "refs/") {
+			t.Errorf("output shows a full ref name:\n%s", buf)
+		}
+	})
+	t.Run("fetch only", func(t *testing.T) {
+		repo, _ := setup(t)
+		root, buf := buildSyncCmd(repo.Dir, "--base", "main", "--fetch-only")
+		if err := root.Execute(); err != nil {
+			t.Fatalf("sync: %v\n%s", err, buf)
+		}
+		if out := stripped(buf.String()); !strings.Contains(out, "fetched main: +1 commit") {
+			t.Errorf("want one commit of the branch main:\n%s", out)
+		}
+	})
+}
+
+func TestSyncMergeSubjectKeepsShortBaseName(t *testing.T) {
+	_, repo := setupFeatureFromMain(t)
+	repo.RunGit("update-ref", "refs/heads/main", repo.RunGit("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "new main"))
+	repo.WriteFile("local.txt", "local\n")
+	repo.Commit("local")
+	root, buf := buildSyncCmd(repo.Dir, "--base", "main", "--strategy", "merge")
+	if err := root.Execute(); err != nil {
+		t.Fatalf("sync: %v\n%s", err, buf)
+	}
+	if got := repo.RunGit("log", "-1", "--format=%s"); got != "Merge branch 'main' into feat/x" {
+		t.Errorf("subject = %q", got)
+	}
+}

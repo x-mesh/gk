@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -215,6 +218,69 @@ func TestApplyBranchTrackingFix_BranchInUse(t *testing.T) {
 			}
 			if got := downstream.RunGit("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
 				t.Errorf("upstream = %q, want origin/main", got)
+			}
+		})
+	}
+}
+
+// git resolves the short name origin/main to a local branch or a tag of that
+// name before the remote-tracking ref.
+func TestSyncFetch_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
+	for _, kind := range []string{"branch", "tag"} {
+		for _, held := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s held=%v", kind, held), func(t *testing.T) {
+				upstream, downstream := setupFeatureFromMain(t)
+				if held {
+					holdBase(t, downstream, "checkout")
+				}
+				remoteTip := advanceRemoteMain(t, upstream, downstream)
+				decoy := downstream.RunGit("commit-tree", "main^{tree}", "-p", "main", "-m", "decoy")
+				downstream.RunGit(kind, "origin/main", decoy)
+
+				root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+				if err := root.Execute(); err != nil {
+					t.Fatalf("sync: %v\n%s", err, buf)
+				}
+				if got := downstream.RunGit("rev-parse", "HEAD"); got != remoteTip {
+					t.Errorf("HEAD = %s, want the remote main %s (decoy %s)", got, remoteTip, decoy)
+				}
+				if strings.Contains(buf.String(), "refs/remotes/") {
+					t.Errorf("output shows the full ref name:\n%s", buf)
+				}
+			})
+		}
+	}
+}
+
+// When gk cannot tell whether the base is free, sync must not report success
+// without the commits that --fetch asked for.
+func TestSyncFetch_FailsWhenWorktreesAreUnknown(t *testing.T) {
+	for _, flag := range []string{"--fetch", "--fetch-only"} {
+		t.Run(flag, func(t *testing.T) {
+			upstream, downstream := setupFeatureFromMain(t)
+			advanceRemoteMain(t, upstream, downstream)
+			head := downstream.RunGit("rev-parse", "HEAD")
+			main := downstream.RunGit("rev-parse", "main")
+
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			shim := "#!/bin/sh\ncase \"$*\" in *'worktree list'*) echo injected >&2; exit 128;; esac\nexec '" + realGit + "' \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			root, buf := buildSyncCmd(downstream.Dir, "--base", "main", flag)
+			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "injected") {
+				t.Errorf("err = %v, want the worktree error\n%s", err, buf)
+			}
+			for ref, want := range map[string]string{"HEAD": head, "main": main} {
+				if got := downstream.RunGit("rev-parse", ref); got != want {
+					t.Errorf("%s moved: %s -> %s", ref, want, got)
+				}
 			}
 		})
 	}

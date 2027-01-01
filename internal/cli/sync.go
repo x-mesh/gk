@@ -211,14 +211,15 @@ func runSyncCore(cmd *cobra.Command) error {
 		)
 	}
 
+	// Integration source is the *local* base ref. git resolves bare
+	// `main` against refs/heads/main, never refs/remotes/origin/main —
+	// keep it bare so the rest of executePullStrategy renders cleanly.
+	integrationRef, integrationName := base, base
+
 	// --fetch / --fetch-only: refresh <remote>/<base> and fast-forward
 	// the local base ref. Fast-forward only — if local base has diverged
 	// from the remote we leave it alone and let the stale-base hint
 	// surface that.
-	// Integration source is the *local* base ref. git resolves bare
-	// `main` against refs/heads/main, never refs/remotes/origin/main —
-	// keep it bare so the rest of executePullStrategy renders cleanly.
-	integrationRef := base
 	if fetchFlag || fetchOnly {
 		stopFetch := ui.StartBubbleSpinner(fmt.Sprintf("fetching %s/%s", remote, base))
 		err := client.Fetch(ctx, remote, base, false)
@@ -228,13 +229,19 @@ func runSyncCore(cmd *cobra.Command) error {
 		}
 		pre, post, use, err := fastForwardLocalBase(ctx, runner, base, remote)
 		switch {
-		case err != nil:
+		case errors.Is(err, errNoRemoteBase):
 			fmt.Fprintf(os.Stderr, "local %s not updated: %v\n", base, err)
+		case err != nil:
+			// Going on would integrate the old base and report success without
+			// the commits that --fetch asked for.
+			return fmt.Errorf("local %s not updated: %w", base, err)
 		case use != nil:
 			// Local base has to stay behind, but the user asked for the fetched
-			// commits, so take them from the remote-tracking ref.
-			integrationRef = remote + "/" + base
-			next := "integrating " + integrationRef + " instead"
+			// commits, so take them from the remote-tracking ref. The full name
+			// keeps git from picking a local branch or tag called origin/main.
+			integrationName = remote + "/" + base
+			integrationRef = "refs/remotes/" + integrationName
+			next := "integrating " + integrationName + " instead"
 			if fetchOnly {
 				next = "integrate the fetched commits with: gk sync --fetch"
 			}
@@ -332,13 +339,13 @@ func runSyncCore(cmd *cobra.Command) error {
 		strategy = pullStrategyFFOnly
 	}
 
-	fmt.Fprintf(os.Stderr, "integrating %s into %s (%s)...\n", integrationRef, currentBranch, strategy)
+	fmt.Fprintf(os.Stderr, "integrating %s into %s (%s)...\n", integrationName, currentBranch, strategy)
 	if err := executePullStrategy(ctx, client, runner, integrationRef, strategy, stashed); err != nil {
 		return err
 	}
 
 	postHEAD := headRev(ctx, runner)
-	renderSyncSummary(cmd, runner, currentBranch, integrationRef, integrationRef, preHEAD, postHEAD, requested, strategy, selfFFPre, selfFFPost)
+	renderSyncSummary(cmd, runner, currentBranch, integrationName, integrationRef, preHEAD, postHEAD, requested, strategy, selfFFPre, selfFFPost)
 
 	if stashed {
 		if err := popStash(ctx, runner); err != nil {
@@ -348,6 +355,10 @@ func runSyncCore(cmd *cobra.Command) error {
 	return nil
 }
 
+// errNoRemoteBase means that the fetch left no remote-tracking ref for base, as
+// in a clone whose fetch refspec does not cover it.
+var errNoRemoteBase = errors.New("no cached remote ref")
+
 // fastForwardLocalBase moves refs/heads/<base> forward to <remote>/<base>
 // when the remote ref is strictly ahead. Uses update-ref so the user
 // doesn't need to be checked out on <base>; the working tree stays put
@@ -355,12 +366,12 @@ func runSyncCore(cmd *cobra.Command) error {
 //
 // Returns (preSHA, postSHA) — pre==post means no movement (already at
 // remote, or diverged). When the remote is ahead but a worktree uses base,
-// nothing moves and the use is returned. An error also means no movement; the
-// caller reports it and goes on, since the integration step can still run.
+// nothing moves and the use is returned. An error also means no movement;
+// errNoRemoteBase is the one that leaves nothing newer to integrate.
 func fastForwardLocalBase(ctx context.Context, runner git.Runner, base, remote string) (string, string, *gitsafe.BranchUse, error) {
-	upstream := remote + "/" + base
-	if !git.RefExists(ctx, runner, "refs/remotes/"+upstream) {
-		return "", "", nil, fmt.Errorf("no cached %s ref", upstream)
+	upstream := "refs/remotes/" + remote + "/" + base
+	if !git.RefExists(ctx, runner, upstream) {
+		return "", "", nil, fmt.Errorf("%w: %s/%s", errNoRemoteBase, remote, base)
 	}
 	pre := resolveShortSHA(ctx, runner, "refs/heads/"+base)
 	if pre == "" {
@@ -485,7 +496,7 @@ func renderSyncSummary(
 		return
 	}
 	if pre == post {
-		fmt.Fprintf(out, "Already up to date with %s  %s\n", upstream, tipSuffix(ctx, runner, post))
+		fmt.Fprintf(out, "Already up to date with %s  %s\n", base, tipSuffix(ctx, runner, post))
 		return
 	}
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.2] - 2027-01-02
+
 ### Fixed
 
 - `gk merge --into <branch>` no longer moves a branch that an unfinished rebase or bisect in another worktree uses. Before, it moved the branch, and `git rebase --continue` in that worktree then failed to update it. gk now refuses and names the worktree, as `git branch -f` does. `gk promote`, `gk land --to`, and the base branch of `gk ship` have the same check. If gk cannot read the worktrees, it stops instead of moving the branch.

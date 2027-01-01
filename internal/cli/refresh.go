@@ -11,6 +11,7 @@ import (
 
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/gitsafe"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -40,6 +41,8 @@ Targets resolve in order:
 
 A branch that has diverged from its remote (local commits not on the
 remote) is skipped with a hint, never rewritten — use 'gk pull' there.
+A branch that another worktree has checked out, rebases, or bisects is
+skipped too, because moving it would break that worktree.
 
 Exit codes:
   0  every resolvable branch is up to date or fast-forwarded
@@ -159,6 +162,7 @@ const (
 	refreshNoLocal  refreshStatus = "no-local"
 	refreshNoRemote refreshStatus = "no-remote"
 	refreshDiverged refreshStatus = "diverged"
+	refreshInUse    refreshStatus = "in-use"
 	refreshError    refreshStatus = "error"
 )
 
@@ -166,7 +170,7 @@ const (
 // ever advances refs as a fast-forward — never rebase/merge — so a diverged
 // branch is reported, not rewritten. The checked-out branch (isCurrent)
 // moves via `merge --ff-only` so the working tree follows; any other branch
-// moves via `update-ref`, which is safe regardless of the working tree.
+// moves via `update-ref`, unless a worktree uses it: then it is left alone.
 func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurrent bool) refreshResult {
 	res := refreshResult{Branch: branch}
 	localRef := "refs/heads/" + branch
@@ -200,6 +204,17 @@ func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurr
 			return res
 		}
 	} else {
+		use, err := gitsafe.FindBranchUse(ctx, r, branch)
+		if err != nil {
+			res.Status = refreshError
+			res.Note = firstLine(err.Error())
+			return res
+		}
+		if use != nil {
+			res.Status = refreshInUse
+			res.Note = fmt.Sprintf("%s — %s", use, branchUseRemedy(use))
+			return res
+		}
 		full, _, err := r.Run(ctx, "rev-parse", upstream)
 		if err != nil {
 			res.Status = refreshError
@@ -251,6 +266,9 @@ func renderRefresh(w interface{ Write(p []byte) (int, error) }, remote string, r
 			skipped++
 			fmt.Fprintf(w, "  %s %s  %s\n", cellYellow("!"), name,
 				cellYellow(fmt.Sprintf("diverged from %s/%s — use `gk pull`", remote, r.Branch)))
+		case refreshInUse:
+			skipped++
+			fmt.Fprintf(w, "  %s %s  %s\n", cellYellow("!"), name, cellYellow(r.Note))
 		case refreshNoLocal:
 			skipped++
 			fmt.Fprintf(w, "  %s %s  %s\n", cellFaint("·"), name, faint("no local branch"))

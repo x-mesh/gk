@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/gitsafe"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -688,7 +689,8 @@ func promptFixBranchTracking(ctx context.Context, cmd *cobra.Command, runner git
 //   - choice == "track": only `git branch --set-upstream-to=<implicit> <branch>`
 //   - choice == "ff":    set-upstream-to, then fast-forward — `merge --ff-only`
 //     when fixing the current branch (working-tree consistency), or
-//     `update-ref` when fixing a non-current branch.
+//     `update-ref` when fixing a non-current branch. A branch that another
+//     worktree uses gets its upstream but does not move, and that is an error.
 func applyBranchTrackingFix(ctx context.Context, runner git.Runner, choice string, o untrackedDivergent, isCurrent bool) error {
 	if _, _, err := runner.Run(ctx, "branch", "--set-upstream-to="+o.Implicit, o.Branch); err != nil {
 		return fmt.Errorf("set-upstream-to %s: %w", o.Implicit, err)
@@ -701,6 +703,13 @@ func applyBranchTrackingFix(ctx context.Context, runner git.Runner, choice strin
 			return fmt.Errorf("merge --ff-only %s: %w (%s)", o.Implicit, err, strings.TrimSpace(string(stderr)))
 		}
 		return nil
+	}
+	use, err := gitsafe.FindBranchUse(ctx, runner, o.Branch)
+	if err != nil {
+		return fmt.Errorf("tracking is set, but %s was not fast-forwarded: %w", o.Branch, err)
+	}
+	if use != nil {
+		return fmt.Errorf("tracking is set, but %s was not fast-forwarded: %s — %s", o.Branch, use, branchUseRemedy(use))
 	}
 	sha, _, err := runner.Run(ctx, "rev-parse", o.Implicit)
 	if err != nil {

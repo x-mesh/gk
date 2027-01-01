@@ -159,11 +159,7 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 		return outcome
 	}
 	if use != nil {
-		remedy := "run gk pull there to update it"
-		if use.Op != "" {
-			remedy = "finish or abort it, then pull again"
-		}
-		printNote(w, fmt.Sprintf("base '%s' not synced — %s", branch, use), remedy)
+		printNote(w, fmt.Sprintf("base '%s' not synced — %s", branch, use), branchUseRemedy(use))
 		outcome.Result = "skipped-worktree"
 		return outcome
 	}
@@ -216,6 +212,15 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 	outcome.Result = "fast-forwarded"
 	outcome.Post = newSHA
 	return outcome
+}
+
+// branchUseRemedy says how to update a branch that gk left alone because a
+// worktree uses it.
+func branchUseRemedy(use *gitsafe.BranchUse) string {
+	if use.Op != "" {
+		return "finish or abort it, then run this again"
+	}
+	return "run gk pull there to update it"
 }
 
 // countRevs returns the number of commits in rangeExpr (e.g.

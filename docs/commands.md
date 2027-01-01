@@ -314,6 +314,8 @@ a diverged branch is skipped with a hint instead of being rewritten.
 
 Branches you are not standing on move via `update-ref` (the working tree is
 untouched), so `gk refresh` works even from a feature branch with a dirty tree.
+A branch that another worktree has checked out, rebases, or bisects is skipped,
+and the output names that worktree.
 
 Alias: `gk re`.
 

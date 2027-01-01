@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -147,6 +148,69 @@ func TestPullWithBase_BaseInUse(t *testing.T) {
 			}
 			if out := stderr.String(); !strings.Contains(out, "unfinished "+how) || !strings.Contains(out, "main-wt") {
 				t.Errorf("want a note with the operation and the worktree:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestRefresh_BranchInUse(t *testing.T) {
+	t.Setenv("GIT_EDITOR", "true")
+	for _, how := range []string{"checkout", "rebase", "bisect"} {
+		t.Run(how, func(t *testing.T) {
+			upstream, downstream := setupMainDevelopClone(t)
+			wt := holdBase(t, downstream, how)
+			advanceRemoteMain(t, upstream, downstream)
+			upstream.Checkout("develop")
+			upstream.WriteFile("dev.txt", "dev\n")
+			develop := upstream.Commit("develop")
+			main := downstream.RunGit("rev-parse", "main")
+			status := wt.RunGit("status", "--porcelain")
+
+			root, buf := buildRefreshCmd(downstream.Dir, "main", "develop")
+			if err := root.Execute(); err != nil {
+				t.Fatalf("refresh: %v\n%s", err, buf)
+			}
+			if got := downstream.RunGit("rev-parse", "main"); got != main {
+				t.Errorf("main moved: %s -> %s", main, got)
+			}
+			if got := wt.RunGit("status", "--porcelain"); got != status {
+				t.Errorf("worktree status = %q, want %q", got, status)
+			}
+			if got := downstream.RunGit("rev-parse", "develop"); got != develop {
+				t.Errorf("develop = %s, want %s: a branch in use must not stop the others", got, develop)
+			}
+			if out := buf.String(); !strings.Contains(out, "main-wt") || !strings.Contains(out, "1 skipped") {
+				t.Errorf("want the worktree and one skipped branch:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestApplyBranchTrackingFix_BranchInUse(t *testing.T) {
+	t.Setenv("GIT_EDITOR", "true")
+	for _, how := range []string{"checkout", "rebase", "bisect"} {
+		t.Run(how, func(t *testing.T) {
+			upstream, downstream := setupFeatureFromMain(t)
+			wt := holdBase(t, downstream, how)
+			advanceRemoteMain(t, upstream, downstream)
+			downstream.RunGit("fetch", "-q", "origin")
+			downstream.RunGit("branch", "--unset-upstream", "main")
+			main := downstream.RunGit("rev-parse", "main")
+			status := wt.RunGit("status", "--porcelain")
+
+			o := untrackedDivergent{Branch: "main", Implicit: "origin/main", Behind: 1}
+			err := applyBranchTrackingFix(context.Background(), execRunnerFor(downstream), "ff", o, false)
+			if err == nil || !strings.Contains(err.Error(), "main-wt") {
+				t.Errorf("err = %v, want one that names the worktree", err)
+			}
+			if got := downstream.RunGit("rev-parse", "main"); got != main {
+				t.Errorf("main moved: %s -> %s", main, got)
+			}
+			if got := wt.RunGit("status", "--porcelain"); got != status {
+				t.Errorf("worktree status = %q, want %q", got, status)
+			}
+			if got := downstream.RunGit("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
+				t.Errorf("upstream = %q, want origin/main", got)
 			}
 		})
 	}

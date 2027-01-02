@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `gk init` writes the right `base_branch` when a local branch or a tag is called `origin/<branch>`. Before, it wrote `remotes/origin/<branch>`.
+- `gk init` reads the name of a branch that another worktree has checked out. Before, it read `develop` as `+ develop`. Without `origin/HEAD` it then chose `main` as the base branch, it did not add `develop` to the protected branches, and a name such as `topic/x` put `+ topic` in the branch pattern.
+- `gk worktree list` uses the default branch as the parent of a branch when a local branch or a tag is called `origin/<branch>`. Before, it named `origin/<branch>` as the parent.
+
 ## [0.173.2] - 2027-01-02
 
 ### Fixed

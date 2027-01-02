@@ -586,12 +586,12 @@ func detectRemoteHeadBaseBranch(ctx context.Context, gitRunner GitRunner, remote
 	if remote == "" {
 		remote = "origin"
 	}
-	stdout, _, err := gitRunner.Run(ctx, "symbolic-ref", "--short", "refs/remotes/"+remote+"/HEAD")
+	stdout, _, err := gitRunner.Run(ctx, "symbolic-ref", "refs/remotes/"+remote+"/HEAD")
 	if err != nil {
 		return ""
 	}
 	ref := strings.TrimSpace(string(stdout))
-	prefix := remote + "/"
+	prefix := "refs/remotes/" + remote + "/"
 	ref = strings.TrimPrefix(ref, prefix)
 	if ref == "" || strings.Contains(ref, " ") {
 		return ""
@@ -609,14 +609,16 @@ func parseBranchOutput(output string) []string {
 		if line == "" {
 			continue
 		}
-		// 현재 branch 표시 제거
+		// 현재 branch(*)와 다른 worktree에 체크아웃된 branch(+) 표시 제거
 		line = strings.TrimPrefix(line, "* ")
+		line = strings.TrimPrefix(line, "+ ")
 
 		// "remotes/origin/HEAD -> origin/main" 같은 참조 처리
 		if strings.Contains(line, " -> ") {
 			parts := strings.SplitN(line, " -> ", 2)
 			// HEAD가 가리키는 대상도 추가
-			ref := strings.TrimPrefix(parts[1], "remotes/")
+			ref := strings.TrimPrefix(parts[1], "refs/")
+			ref = strings.TrimPrefix(ref, "remotes/")
 			ref = strings.TrimPrefix(ref, "origin/")
 			if !seen[ref] {
 				seen[ref] = true

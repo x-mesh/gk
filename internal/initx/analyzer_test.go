@@ -210,8 +210,8 @@ func TestDetectVersionFiles(t *testing.T) {
 func TestAnalyzeBranchesPrefersOriginHead(t *testing.T) {
 	fake := &git.FakeRunner{
 		Responses: map[string]git.FakeResponse{
-			"symbolic-ref --short refs/remotes/origin/HEAD": {Stdout: "origin/main\n"},
-			"branch -a": {Stdout: "* develop\n  main\n  remotes/origin/HEAD -> origin/main\n  remotes/origin/develop\n  remotes/origin/main\n"},
+			"symbolic-ref refs/remotes/origin/HEAD": {Stdout: "refs/remotes/origin/main\n"},
+			"branch -a":                             {Stdout: "* develop\n  main\n  remotes/origin/HEAD -> origin/main\n  remotes/origin/develop\n  remotes/origin/main\n"},
 		},
 	}
 	base, _, _ := analyzeBranches(context.Background(), fake)

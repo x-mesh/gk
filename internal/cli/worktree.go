@@ -653,9 +653,9 @@ func resolveDefaultBranchForWorktree(ctx context.Context, runner *git.ExecRunner
 // verdict as the `keep` flag is what stops one 3s repo timeout from degrading
 // the dashboard until restart.
 func probeDefaultBranchForWorktree(ctx context.Context, runner *git.ExecRunner) (string, bool) {
-	out, _, err := runner.Run(ctx, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	out, _, err := runner.Run(ctx, "symbolic-ref", "refs/remotes/origin/HEAD")
 	if err == nil {
-		s := strings.TrimSpace(string(out))
+		s := strings.TrimPrefix(strings.TrimSpace(string(out)), "refs/remotes/")
 		if i := strings.Index(s, "/"); i >= 0 {
 			return s[i+1:], true
 		}

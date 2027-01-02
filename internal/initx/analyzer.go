@@ -593,6 +593,7 @@ func detectRemoteHeadBaseBranch(ctx context.Context, gitRunner GitRunner, remote
 	ref := strings.TrimSpace(string(stdout))
 	prefix := "refs/remotes/" + remote + "/"
 	ref = strings.TrimPrefix(ref, prefix)
+	ref = strings.TrimPrefix(ref, "refs/heads/")
 	if ref == "" || strings.Contains(ref, " ") {
 		return ""
 	}

@@ -370,3 +370,19 @@ func TestWorktreeDefaultBranch_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
 		})
 	}
 }
+
+func TestWorktreeDefaultBranch_RemoteHeadOnLocalBranch(t *testing.T) {
+	for _, branch := range []string{"main", "release/1.x"} {
+		t.Run(branch, func(t *testing.T) {
+			repo := testutil.NewRepo(t)
+			if branch != "main" {
+				repo.RunGit("branch", branch)
+			}
+			repo.RunGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/"+branch)
+			got, ok := probeDefaultBranchForWorktree(context.Background(), &git.ExecRunner{Dir: repo.Dir})
+			if got != branch || !ok {
+				t.Errorf("default branch = %q, %v, want %s, true", got, ok, branch)
+			}
+		})
+	}
+}

@@ -655,7 +655,11 @@ func resolveDefaultBranchForWorktree(ctx context.Context, runner *git.ExecRunner
 func probeDefaultBranchForWorktree(ctx context.Context, runner *git.ExecRunner) (string, bool) {
 	out, _, err := runner.Run(ctx, "symbolic-ref", "refs/remotes/origin/HEAD")
 	if err == nil {
-		s := strings.TrimPrefix(strings.TrimSpace(string(out)), "refs/remotes/")
+		s := strings.TrimSpace(string(out))
+		if local, ok := strings.CutPrefix(s, "refs/heads/"); ok {
+			return local, true
+		}
+		s = strings.TrimPrefix(s, "refs/remotes/")
 		if i := strings.Index(s, "/"); i >= 0 {
 			return s[i+1:], true
 		}

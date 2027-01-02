@@ -217,13 +217,14 @@ func newDashEnv(ctx context.Context, cmd *cobra.Command, args []string) (dashEnv
 // collectDash reads GitHub, then the local repository and the forecast for a
 // repo: scope. A failed GitHub read is an error, never an empty snapshot.
 func collectDash(ctx context.Context, env dashEnv) (dashSnapshot, error) {
-	snap, _, err := collectDashRead(ctx, env)
+	snap, _, err := collectDashRead(ctx, env, nil)
 	return snap, err
 }
 
 // collectDashRead is collectDash that also returns what the snapshot was built
-// from, for a screen that changes rows between two reads.
-func collectDashRead(ctx context.Context, env dashEnv) (dashSnapshot, *dashInputs, error) {
+// from, for a screen that changes rows between two reads. When one of the two
+// GitHub queries fails, its lists are those of prev, which can be nil.
+func collectDashRead(ctx context.Context, env dashEnv, prev *dashInputs) (dashSnapshot, *dashInputs, error) {
 	q := dashQuery(env.prefix)
 	q.ReviewContext = env.reviewContext
 	// The slow reads run next to the dashboard queries. A failure shows in
@@ -268,6 +269,13 @@ func collectDashRead(ctx context.Context, env dashEnv) (dashSnapshot, *dashInput
 	}
 	early.Wait()
 	in := dashInputs{Scope: env.prefix, Now: time.Now(), Res: res, ReviewContext: env.reviewContext}
+	if res.PRErr == nil {
+		in.PRsAt = in.Now
+	}
+	if res.IssueErr == nil {
+		in.IssuesAt = in.Now
+	}
+	in.keepUnread(prev)
 	if res.HasRepo {
 		in.readLocal(ctx, env, local, loc, locErr)
 		if env.warmCounts && res.PRErr == nil {

@@ -115,6 +115,9 @@ type dashPRSection struct {
 	Counts []dashCount `json:"counts"`
 	Items  []dashPRRow `json:"items"`
 	Error  string      `json:"error,omitempty"`
+	// KeptFrom is set on a screen when Error is: the other fields are then
+	// those of the last good read, at that time.
+	KeptFrom time.Time `json:"-"`
 }
 
 type dashIssueSection struct {
@@ -122,6 +125,8 @@ type dashIssueSection struct {
 	Items  []dashIssueRow `json:"items"`
 	Others *int           `json:"others_assigned,omitempty"` // open issues assigned to someone else; nil when unknown
 	Error  string         `json:"error,omitempty"`
+	// KeptFrom is as in dashPRSection.
+	KeptFrom time.Time `json:"-"`
 }
 
 type dashForecastPairJSON struct {
@@ -211,6 +216,43 @@ type dashInputs struct {
 	Commits       *dashSeriesJSON // the repository's commits by day; nil for an org scope
 	LocalNotes    []string        // of the reads that fill the four fields above
 	ReviewContext string
+	// PRsAt and IssuesAt are the times of the reads that the lists in Res are
+	// from, zero without a good read. With an error in Res, they are older
+	// than Now.
+	PRsAt, IssuesAt time.Time
+	// Saved is the snapshot of an earlier run. It has the rows of a list that
+	// this run has not read yet.
+	Saved *dashSnapshot
+}
+
+// hasPRs says that Res has pull requests to show, of this read or kept.
+func (in *dashInputs) hasPRs() bool { return in.Res.PRErr == nil || !in.PRsAt.IsZero() }
+
+func (in *dashInputs) hasIssues() bool { return in.Res.IssueErr == nil || !in.IssuesAt.IsZero() }
+
+// keepUnread takes the lists that this read failed to get from prev, the
+// inputs on the screen. The error stays in Res. It returns false when this
+// read got every list.
+func (in *dashInputs) keepUnread(prev *dashInputs) bool {
+	if in.Res.PRErr == nil && in.Res.IssueErr == nil {
+		return false
+	}
+	if prev == nil {
+		return true
+	}
+	res := *in.Res
+	if res.PRErr != nil {
+		res.MyPRs, res.ReviewPRs, res.OtherPRs, res.Viewer = prev.Res.MyPRs, prev.Res.ReviewPRs, prev.Res.OtherPRs, prev.Res.Viewer
+		res.RepoOpen, res.RepoMerged = prev.Res.RepoOpen, prev.Res.RepoMerged
+		in.PRsAt = prev.PRsAt
+	}
+	if res.IssueErr != nil {
+		res.Assigned, res.Mentioned, res.Authored = prev.Res.Assigned, prev.Res.Mentioned, prev.Res.Authored
+		res.Unassigned, res.RepoIssues = prev.Res.Unassigned, prev.Res.RepoIssues
+		in.IssuesAt = prev.IssuesAt
+	}
+	in.Res, in.Saved = &res, prev.Saved
+	return true
 }
 
 // forecastInputs lists the open PRs of the repository for the forecast.
@@ -284,8 +326,15 @@ func buildPRSection(in dashInputs) dashPRSection {
 	sec := dashPRSection{Items: []dashPRRow{}}
 	res := in.Res
 	if res.PRErr != nil {
+		if !in.hasPRs() && in.Saved != nil {
+			sec = in.Saved.PRs
+			sec.KeptFrom = in.Saved.FetchedAt
+		}
 		sec.Error = res.PRErr.Error()
-		return sec
+		if !in.hasPRs() {
+			return sec
+		}
+		sec.KeptFrom = in.PRsAt
 	}
 
 	// What the forecast says about each PR of the current repository.
@@ -426,8 +475,15 @@ func buildIssueSection(in dashInputs) dashIssueSection {
 	sec := dashIssueSection{Items: []dashIssueRow{}}
 	res := in.Res
 	if res.IssueErr != nil {
+		if !in.hasIssues() && in.Saved != nil {
+			sec = in.Saved.Issues
+			sec.KeptFrom = in.Saved.FetchedAt
+		}
 		sec.Error = res.IssueErr.Error()
-		return sec
+		if !in.hasIssues() {
+			return sec
+		}
+		sec.KeptFrom = in.IssuesAt
 	}
 	blocks := []struct {
 		relation string

@@ -22,6 +22,22 @@ const (
 	dashGap      = "  "
 )
 
+// renderDashError prints why a section was not read, and the time of its rows
+// when they are from an earlier read.
+func renderDashError(w io.Writer, msg string, keptFrom time.Time) {
+	switch {
+	case msg == "":
+	case keptFrom.IsZero():
+		fmt.Fprintf(w, "  %s\n", cellRed("could not read: "+msg))
+	default:
+		layout := "15:04:05"
+		if time.Since(keptFrom) > 12*time.Hour {
+			layout = "Jan 2 15:04"
+		}
+		fmt.Fprintf(w, "  %s%s\n", cellRed("could not refresh: "+msg), cellFaint(" · last read "+keptFrom.Local().Format(layout)))
+	}
+}
+
 // renderDash prints the snapshot as a header, the PR table, the issue table,
 // and the forecast lines. Columns are sized on plain text, so color codes
 // never skew them; the title column gives way first on a narrow terminal.
@@ -36,9 +52,9 @@ func renderDash(w io.Writer, snap dashSnapshot, width int) {
 
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%s  %s\n", cellBold("PRs"), dashCounts(snap.PRs.Counts))
+	renderDashError(w, snap.PRs.Error, snap.PRs.KeptFrom)
 	switch {
-	case snap.PRs.Error != "":
-		fmt.Fprintf(w, "  %s\n", cellRed("could not read: "+snap.PRs.Error))
+	case snap.PRs.Error != "" && len(snap.PRs.Items) == 0:
 	case len(snap.PRs.Items) == 0:
 		fmt.Fprintf(w, "  %s\n", cellFaint("none"))
 	default:
@@ -68,9 +84,9 @@ func renderDash(w io.Writer, snap dashSnapshot, width int) {
 
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%s  %s\n", cellBold("Issues"), dashCounts(snap.Issues.Counts))
+	renderDashError(w, snap.Issues.Error, snap.Issues.KeptFrom)
 	switch {
-	case snap.Issues.Error != "":
-		fmt.Fprintf(w, "  %s\n", cellRed("could not read: "+snap.Issues.Error))
+	case snap.Issues.Error != "" && len(snap.Issues.Items) == 0:
 	case len(snap.Issues.Items) == 0:
 		fmt.Fprintf(w, "  %s\n", cellFaint("none"))
 	default:

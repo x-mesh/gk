@@ -63,8 +63,9 @@ type dashTUI struct {
 	cancel context.CancelFunc
 	fetch  func(context.Context) (dashSnapshot, error)
 	// read is fetch that also returns the inputs of the snapshot. A live
-	// screen needs them to change rows between two reads.
-	read     func(context.Context) (dashSnapshot, *dashInputs, error)
+	// screen needs them to change rows between two reads. It gets the inputs
+	// on the screen, for the lists that it fails to read.
+	read     func(context.Context, *dashInputs) (dashSnapshot, *dashInputs, error)
 	now      func() time.Time
 	interval time.Duration
 	// intervalSet says that --interval was given: the full read then keeps
@@ -182,10 +183,10 @@ func (m *dashTUI) startFetch() tea.Cmd {
 	m.seq++
 	m.inFlight = true
 	m.fetchFrom = m.now()
-	seq, ctx, fetch, read := m.seq, m.ctx, m.fetch, m.read
+	seq, ctx, fetch, read, shown := m.seq, m.ctx, m.fetch, m.read, m.in
 	return func() tea.Msg {
 		if read != nil {
-			snap, in, err := read(ctx)
+			snap, in, err := read(ctx, shown)
 			return dashResultMsg{seq: seq, snap: snap, in: in, err: err}
 		}
 		snap, err := fetch(ctx)
@@ -259,10 +260,21 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.limitUntil = rl.Reset
 			}
 		} else {
+			shown := m.in
 			m.in, m.localAt = msg.in, m.now()
 			if msg.in != nil {
-				if in, changed := m.withRecent(*msg.in); changed {
+				in := *msg.in
+				// The kept lists are those on the screen now: a direct read can
+				// have changed them since this read started.
+				kept := in.keepUnread(shown)
+				if kept && m.saved {
+					in.Saved = m.snap
+				}
+				in, changed := m.withRecent(in)
+				if kept || changed {
 					m.in, msg.snap = &in, buildDashSnapshot(in)
+				}
+				if changed {
 					// The read has the local state for the pull requests as they
 					// were before these direct reads.
 					local = m.startLocal()
@@ -520,7 +532,9 @@ func (m *dashTUI) View() string {
 func newDashScreen(ctx context.Context, env dashEnv, interval time.Duration, watch bool) *dashTUI {
 	env.deferSlow = true
 	m := newDashTUI(ctx, func(ctx context.Context) (dashSnapshot, error) { return collectDash(ctx, env) }, interval, watch)
-	m.read = func(ctx context.Context) (dashSnapshot, *dashInputs, error) { return collectDashRead(ctx, env) }
+	m.read = func(ctx context.Context, shown *dashInputs) (dashSnapshot, *dashInputs, error) {
+		return collectDashRead(ctx, env, shown)
+	}
 	m.memo = env.memo
 	m.parts = dashSlowParts(env, func() time.Time { return m.now() })
 	return m
@@ -576,10 +590,16 @@ func (m *dashTUI) probePaused() bool { return m.now().Before(m.probePausedUntil)
 // fullInterval is the period of the full read: the plain interval, or the
 // longer live one while the probe shows the changes in between.
 func (m *dashTUI) fullInterval() time.Duration {
-	if m.intervalSet || !m.liveWorks() || !m.headsCovered() {
+	if m.intervalSet || !m.liveWorks() || !m.headsCovered() || m.partFailed() {
 		return m.interval
 	}
 	return max(m.interval, dashLiveInterval)
+}
+
+// partFailed says that the last full read got the pull requests or the issues,
+// and not both.
+func (m *dashTUI) partFailed() bool {
+	return m.in != nil && (m.in.Res.PRErr != nil || m.in.Res.IssueErr != nil)
 }
 
 // headsCovered says that the probe asks about the checks of each pull request

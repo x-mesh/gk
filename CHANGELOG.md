@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- For an SSH alias in the remote URL, gk runs `ssh -G` in the top directory of the worktree and with the variables set before the command, such as `ROLE=work ssh`, as git does. Before, a `Match exec` block of the SSH config could give gk another host than git.
+- gk reads the options after an empty variable in `GIT_SSH_COMMAND` or `core.sshCommand`, such as `ssh $OPTIONAL -F file`.
+- When an SSH command takes longer than 5 seconds, gk also stops the processes that the command started. This does not apply to Windows.
+
 ## [0.173.9] - 2027-01-03
 
 ### Fixed

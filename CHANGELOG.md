@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.8] - 2027-01-03
+
 ### Fixed
 
 - The commands that read GitHub for the current repository, such as `gk pr`, `gk issue`, `gk dash` and `gk follow`, accept a remote whose host is an SSH alias without `github` in its name, such as `git@work:owner/repo.git`. gk asks `ssh -G` for the real host and opens no connection. A remote without a user, such as `work:owner/repo.git`, works too. Before, gk refused both.

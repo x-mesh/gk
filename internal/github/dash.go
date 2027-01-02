@@ -31,6 +31,21 @@ func (e *QueryTimeoutError) Error() string {
 	return fmt.Sprintf("github %s query timed out (%s)", e.Query, e.Status)
 }
 
+// RepoUnreadableError reports a repository that GitHub answered with null: it
+// does not exist, or the token cannot see it. Its lists are unknown, not empty.
+type RepoUnreadableError struct {
+	Repo   string
+	Reason string // GitHub's message, when it gave one
+}
+
+func (e *RepoUnreadableError) Error() string {
+	msg := "cannot read the repository " + e.Repo
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	return msg + " (check the remote URL and the access of the token: GH_TOKEN > GITHUB_TOKEN > gh auth login)"
+}
+
 // dashPage is the page size of every dashboard block. A 50-item query timed
 // out with 502 on a repository with 56 open PRs and 1077 open issues; 20
 // items split into two queries answered in about 6 s and 2.5 s.
@@ -258,7 +273,7 @@ func dashIssueQuery(hasRepo bool) string {
 //
 // A rate-limit error on either query wins, so a poller waits for the reset.
 // When both fail the errors are joined; when one fails its side is empty and
-// PRErr or IssueErr says why.
+// PRErr or IssueErr says why. A query without its repository block has failed.
 func (c *Client) Dashboard(ctx context.Context, q DashQuery) (*DashResult, error) {
 	if c.Token == "" {
 		return nil, ErrNoToken
@@ -284,11 +299,19 @@ func (c *Client) Dashboard(ctx context.Context, q DashQuery) (*DashResult, error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		prNotes, prErr = c.graphql(ctx, "pr", dashPRQuery(q.hasRepo(), q.ReviewContext != "", q.OtherPRs != ""), prVars, &prData)
+		var reason string
+		prNotes, prErr = c.graphqlSkip(ctx, "pr", dashPRQuery(q.hasRepo(), q.ReviewContext != "", q.OtherPRs != ""), prVars, &prData, repoReason(&reason))
+		if prErr == nil && q.hasRepo() && prData.Repository == nil {
+			prErr = &RepoUnreadableError{Repo: q.Owner + "/" + q.Repo, Reason: reason}
+		}
 	}()
 	go func() {
 		defer wg.Done()
-		issueNotes, issueErr = c.graphql(ctx, "issue", dashIssueQuery(q.hasRepo()), issueVars, &issueData)
+		var reason string
+		issueNotes, issueErr = c.graphqlSkip(ctx, "issue", dashIssueQuery(q.hasRepo()), issueVars, &issueData, repoReason(&reason))
+		if issueErr == nil && q.hasRepo() && issueData.Repository == nil {
+			issueErr = &RepoUnreadableError{Repo: q.Owner + "/" + q.Repo, Reason: reason}
+		}
 	}()
 	wg.Wait()
 
@@ -296,12 +319,24 @@ func (c *Client) Dashboard(ctx context.Context, q DashQuery) (*DashResult, error
 	if errors.As(prErr, &rl) || errors.As(issueErr, &rl) {
 		return nil, rl
 	}
+	var prRepo, issueRepo *RepoUnreadableError
+	if errors.As(prErr, &prRepo) && errors.As(issueErr, &issueRepo) {
+		if prRepo.Reason == "" {
+			return nil, issueRepo
+		}
+		return nil, prRepo
+	}
 	if prErr != nil && issueErr != nil {
 		return nil, errors.Join(prErr, issueErr)
 	}
 
 	res := &DashResult{HasRepo: q.hasRepo(), PRErr: prErr, IssueErr: issueErr}
-	res.Notes = append(append(res.Notes, prNotes...), issueNotes...)
+	if prErr == nil {
+		res.Notes = append(res.Notes, prNotes...)
+	}
+	if issueErr == nil {
+		res.Notes = append(res.Notes, issueNotes...)
+	}
 	if prErr == nil {
 		res.MyPRs = prData.Mine.prList()
 		res.ReviewPRs = prData.Review.prList()
@@ -335,6 +370,17 @@ type graphqlError struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
 	Path    []any  `json:"path"`
+}
+
+// repoReason is a graphqlSkip filter that skips no error and keeps the message
+// of the one for the whole repository block.
+func repoReason(reason *string) func(graphqlError) bool {
+	return func(e graphqlError) bool {
+		if len(e.Path) == 1 && e.Path[0] == "repository" {
+			*reason = e.Message
+		}
+		return false
+	}
 }
 
 // graphqlSkip is graphql for a query that expects some errors: an error that

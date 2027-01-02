@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `gk rebase --plan` removes its `gk-rebase-*` temporary directory in every case. Before, it left the directory in the temporary directory of the system after a `--dry-run` with `--json`, a conflict, or an error.
 - `gk sync` stops with the git error when it cannot catch up with `origin/<self>`, because git cannot compare the two or because an untracked file is in the way. Before, it skipped that step without a message, integrated the base without the commits on `origin/<self>`, and reported success. A branch that has diverged from `origin/<self>` is still skipped.
+- `gk dash` stops waiting for the PRs and issues after 30 seconds. Before, a connection that stopped answering left `--json` waiting and the screen at `loading…` or at its last rows, where neither auto-refresh nor `r` read again. The screen also drops a connection that the network cut, for example during sleep, so the next refreshes work again.
+- `gk dash` reports a repository that does not exist or that the token cannot see as an error. Before, it showed `none` for the PRs and issues, with the reason only in a note at the end, and `--json` had no `error`.
+- gk finds the token of `gh auth login` when `gh` keeps it in the credential store of the system, which is the default of `gh`: it runs `gh auth token`, and shows the reason if that fails. It also finds the login in `$XDG_CONFIG_HOME/gh`. Before, gk read only `hosts.yml` in `$GH_CONFIG_DIR` or `~/.config/gh`, and `gk dash` and other GitHub commands reported that no token was set.
+- `gk dash` in a repository lists your open PR that the search of GitHub does not have yet, for example right after you opened it. Before, the PR was in no list.
 
 ## [0.173.5] - 2027-01-02
 

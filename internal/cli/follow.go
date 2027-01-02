@@ -36,6 +36,10 @@ import (
 // that name with the opposite, local-file-change semantics.
 
 func init() {
+	rootCmd.AddCommand(newFollowCmd())
+}
+
+func newFollowCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "follow [branch] [-- <hook> args...]",
 		Short: "Watch a remote branch and mirror+run a hook each time it advances",
@@ -84,7 +88,7 @@ Use --once to run exactly one cycle and exit (cron / tests).`,
 	if f := cmd.Flags().Lookup("interval"); f != nil {
 		f.DefValue = "30s"
 	}
-	rootCmd.AddCommand(cmd)
+	return cmd
 }
 
 // followInterval backs the --interval flag (bare-seconds-or-duration, shared
@@ -174,10 +178,18 @@ func runFollow(cmd *cobra.Command, args []string) error {
 	if terr != nil {
 		return terr
 	}
-	token := ghapi.ResolveToken()
+	// A watch of the branch alone must not wait for a locked credential store.
+	var token string
+	var tokenErr error
+	if engine == "events" || (engine == "auto" && len(onRaw) > 0) {
+		token, tokenErr = ghapi.ResolveToken(cmdCtx(cmd))
+	}
 	useEvents, refFallback := followEngineDecision(engine, len(onRaw) > 0, followTriggersNeedAPI(triggers), token != "")
 
 	errOut := cmd.ErrOrStderr()
+	if tokenErr != nil {
+		fmt.Fprintf(errOut, "warn: follow: %v\n", tokenErr)
+	}
 	if engine == "ref" && len(onRaw) > 0 {
 		fmt.Fprintln(errOut, "warn: follow: --on is ignored by the ref engine (it watches the branch, not GitHub events)")
 	}

@@ -154,7 +154,10 @@ type prSourceFunc func(ctx context.Context, runner git.Runner, cfg *config.Confi
 // githubPRSource reads merged pull requests from GitHub. The token is
 // resolved once per run; the owner/repo slug once per repository.
 func githubPRSource() prSourceFunc {
-	client := &ghapi.Client{Token: ghapi.ResolveToken()}
+	ctx, cancel := context.WithTimeout(context.Background(), prLookupTimeout)
+	defer cancel()
+	token, tokenErr := ghapi.ResolveToken(ctx)
+	client := &ghapi.Client{Token: token}
 	return func(ctx context.Context, runner git.Runner, cfg *config.Config) (prBaseLookup, error) {
 		var c config.Config
 		if cfg != nil {
@@ -167,7 +170,11 @@ func githubPRSource() prSourceFunc {
 		return func(ctx context.Context, branch string) ([]string, error) {
 			ctx, cancel := context.WithTimeout(ctx, prLookupTimeout)
 			defer cancel()
-			return client.MergedPRBases(ctx, owner, repo, owner+":"+branch)
+			bases, err := client.MergedPRBases(ctx, owner, repo, owner+":"+branch)
+			if err != nil && tokenErr != nil {
+				return bases, fmt.Errorf("%w (%v)", err, tokenErr)
+			}
+			return bases, err
 		}, nil
 	}
 }

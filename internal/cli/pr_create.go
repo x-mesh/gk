@@ -84,7 +84,10 @@ func runPRCreate(cmd *cobra.Command, _ []string) error {
 
 	// The token gates everything else, so fail on it first: every later step
 	// (branch resolution, diff, AI draft) is wasted work without one.
-	token := ghapi.ResolveToken()
+	token, err := ghapi.ResolveToken(ctx)
+	if err != nil && !flags.dryRun {
+		return fmt.Errorf("pr create: %w", err)
+	}
 	if token == "" && !flags.dryRun {
 		return WithRemedy(
 			errors.New("pr create: opening a pull request needs a GitHub token"),

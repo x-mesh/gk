@@ -35,7 +35,10 @@ Use --pr or --issue to narrow the type, --state open|closed|all, --label,
 func runInbox(cmd *cobra.Command, _ []string) error {
 	ctx := cmdCtx(cmd)
 
-	token := ghapi.ResolveToken()
+	token, err := ghapi.ResolveToken(ctx)
+	if err != nil {
+		return fmt.Errorf("gk inbox: %w", err)
+	}
 	if token == "" {
 		return fmt.Errorf("gk inbox needs a GitHub token to resolve @me — set GH_TOKEN / GITHUB_TOKEN or run 'gh auth login'")
 	}

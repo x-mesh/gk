@@ -361,8 +361,20 @@ func buildPRSection(in dashInputs) dashPRSection {
 	// the open PRs less mine and the review requests, which a lagging search
 	// index can make negative.
 	others := dashCount{Relation: dashRelOthers}
+	mine := dashCount{Relation: dashRelMine, Total: res.MyPRs.Total, Shown: len(res.MyPRs.Items)}
+	// The search index trails the repository, so it can lack a PR that I just
+	// opened. When the search has more than a page, the PR can be one past it.
+	searchWhole := !mine.truncated()
 	addOther := func(p ghapi.DashPR) {
-		if seen[rowKey(p.Repo, p.Number)] || (res.Viewer != "" && p.Author == res.Viewer) {
+		if seen[rowKey(p.Repo, p.Number)] {
+			return
+		}
+		if res.Viewer != "" && p.Author == res.Viewer {
+			if searchWhole {
+				add(p, dashRelMine)
+				mine.Total++
+				mine.Shown++
+			}
 			return
 		}
 		add(p, dashRelOthers)
@@ -372,7 +384,7 @@ func buildPRSection(in dashInputs) dashPRSection {
 		for _, p := range res.RepoOpen.Items {
 			addOther(p)
 		}
-		others.Total = max(res.RepoOpen.Total-res.MyPRs.Total-res.ReviewPRs.Total, others.Shown)
+		others.Total = max(res.RepoOpen.Total-mine.Total-res.ReviewPRs.Total, others.Shown)
 	} else {
 		for _, p := range res.OtherPRs.Items {
 			addOther(p)
@@ -392,7 +404,7 @@ func buildPRSection(in dashInputs) dashPRSection {
 		}
 	}
 	sec.Counts = []dashCount{
-		{Relation: dashRelMine, Total: res.MyPRs.Total, Shown: len(res.MyPRs.Items)},
+		mine,
 		{Relation: dashRelReview, Total: res.ReviewPRs.Total, Shown: len(res.ReviewPRs.Items)},
 		others,
 	}

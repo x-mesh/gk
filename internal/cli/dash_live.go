@@ -338,7 +338,7 @@ func applyDashItems(in dashInputs, items *ghapi.DashItemsResult, replace bool) (
 		viewer = res.Viewer
 	}
 	known = true
-	if res.PRErr == nil {
+	if in.hasPRs() {
 		res.MyPRs.Items, res.ReviewPRs.Items, res.OtherPRs.Items = slices.Clone(res.MyPRs.Items), slices.Clone(res.ReviewPRs.Items), slices.Clone(res.OtherPRs.Items)
 		res.RepoOpen.Items, res.RepoMerged.Items = slices.Clone(res.RepoOpen.Items), slices.Clone(res.RepoMerged.Items)
 		for _, pr := range items.PRs {
@@ -350,7 +350,7 @@ func applyDashItems(in dashInputs, items *ghapi.DashItemsResult, replace bool) (
 			}
 		}
 	}
-	if res.IssueErr == nil {
+	if in.hasIssues() {
 		res.Assigned.Items, res.Mentioned.Items, res.Authored.Items = slices.Clone(res.Assigned.Items), slices.Clone(res.Mentioned.Items), slices.Clone(res.Authored.Items)
 		res.Unassigned.Items = slices.Clone(res.Unassigned.Items)
 		for _, is := range items.Issues {

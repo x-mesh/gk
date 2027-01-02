@@ -678,7 +678,7 @@ func liveFullRead(t *testing.T, m *dashTUI) {
 	if !m.inFlight {
 		t.Fatal("no full read is in flight")
 	}
-	snap, in, err := m.read(context.Background())
+	snap, in, err := m.read(context.Background(), m.in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +827,7 @@ func TestDashLive_ProbeDuringAFullReadWins(t *testing.T) {
 
 	clock.advance(dashLiveInterval)
 	m.Update(dashTickMsg{gen: m.gen})
-	snap, in, err := m.read(context.Background())
+	snap, in, err := m.read(context.Background(), m.in)
 	if err != nil {
 		t.Fatal(err)
 	}

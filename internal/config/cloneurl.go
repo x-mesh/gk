@@ -207,7 +207,7 @@ func buildCloneURL(protocol, host, owner, repo string) string {
 }
 
 // ParseRemoteMeta extracts host/owner/repo from a git remote URL in either
-// scheme form (https://host/owner/repo) or SCP form (user@host:owner/repo),
+// scheme form (https://host/owner/repo) or SCP form ([user@]host:owner/repo),
 // returning a zero CloneMeta when it does not resolve to owner/repo. Used
 // by `gk push` to derive the `gh repo create` target from an existing
 // origin URL.
@@ -247,18 +247,18 @@ func parseCloneMetaFromURL(u string) CloneMeta {
 	return CloneMeta{}
 }
 
-// parseCloneMetaFromSCP extracts host/owner/repo from `user@host:owner/repo(.git)?`.
+// parseCloneMetaFromSCP extracts host/owner/repo from `[user@]host:owner/repo(.git)?`.
 func parseCloneMetaFromSCP(u string) CloneMeta {
-	at := strings.Index(u, "@")
-	if at < 0 {
-		return CloneMeta{}
-	}
-	rest := u[at+1:]
+	rest := u[strings.Index(u, "@")+1:]
 	colon := strings.Index(rest, ":")
 	if colon <= 0 {
 		return CloneMeta{}
 	}
 	host := rest[:colon]
+	// As for git, a slash before the colon makes it a local path.
+	if strings.Contains(host, "/") {
+		return CloneMeta{}
+	}
 	path := strings.TrimSuffix(rest[colon+1:], ".git")
 	owner, repo, err := splitOwnerRepo(path)
 	if err != nil {

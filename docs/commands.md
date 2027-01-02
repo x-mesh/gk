@@ -4579,7 +4579,7 @@ gk pr --org [name]   # open PRs across a whole org/account, one search
 gk pr --mine         # only PRs you opened
 ```
 
-The host of an SSH remote can be an alias from `~/.ssh/config`, such as `git@work:owner/repo.git` or `work:owner/repo.git`. Unless the host is `github.com` or `ssh.github.com`, gk asks `ssh -G` for its `HostName`, with the user and the port of the URL. This opens no connection. A config file set with `-F` in `GIT_SSH_COMMAND` or `core.sshCommand` is read in place of the default one.
+The host of an SSH remote can be an alias from `~/.ssh/config`, such as `git@work:owner/repo.git` or `work:owner/repo.git`. Unless the host is `github.com` or `ssh.github.com`, gk asks `ssh -G` for its `HostName`, with the user and the port of the URL. This opens no connection. The options in `GIT_SSH_COMMAND` or `core.sshCommand` that can change the host, such as `-F` and `-o HostName`, apply too.
 
 #### Flags
 

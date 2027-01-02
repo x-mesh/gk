@@ -39,9 +39,9 @@ func checkGitHubRemote(ctx context.Context, runner git.Runner, url, host string)
 		return nil
 	}
 	var name string
-	config, err := sshConfigFile(ctx, runner)
+	options, err := gitSSHOptions(ctx, runner)
 	if err == nil {
-		name, err = sshHostName(ctx, config, dest)
+		name, err = sshHostName(ctx, options, dest)
 	}
 	// Without an entry in the SSH config, or without an answer, the name in
 	// the URL is all there is to go by.
@@ -95,15 +95,12 @@ func isSSHURL(url string) bool {
 
 // sshHostName returns the HostName that the SSH config gives dest, which is
 // its host without an entry. An entry can depend on the user and the port.
-// config is the file to read, or "" for the default ones. It opens no
+// options come before the ones for dest, as git passes them. It opens no
 // connection.
-func sshHostName(ctx context.Context, config string, dest sshDestination) (string, error) {
+func sshHostName(ctx context.Context, options []string, dest sshDestination) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sshConfigTimeout)
 	defer cancel()
-	var args []string
-	if config != "" {
-		args = append(args, "-F", config)
-	}
+	args := slices.Clone(options)
 	if dest.port != "" {
 		args = append(args, "-p", dest.port)
 	}
@@ -136,45 +133,58 @@ func sshHostName(ctx context.Context, config string, dest sshDestination) (strin
 	return "", errors.New("ssh -G: no hostname in the output")
 }
 
-// sshConfigFile returns the file of the -F option in the SSH command that git
-// runs, or "" when git lets ssh read its default files. GIT_SSH_COMMAND comes
-// before core.sshCommand, as for git. gk takes only the option and does not
-// run the command.
-func sshConfigFile(ctx context.Context, runner git.Runner) (string, error) {
+// gitSSHOptions returns the options in the SSH command of git that can change
+// the host that ssh connects to, such as -F and -o HostName. GIT_SSH_COMMAND
+// comes before core.sshCommand, as for git. gk takes only these options and
+// does not run the command.
+func gitSSHOptions(ctx context.Context, runner git.Runner) ([]string, error) {
 	source := "GIT_SSH_COMMAND"
 	command, ok := os.LookupEnv(source)
 	if !ok {
 		source = "core.sshCommand"
 		out, _, err := runner.Run(ctx, "config", "--get", source)
 		if err != nil {
-			return "", nil // not set
+			return nil, nil // not set
 		}
 		command = strings.TrimSpace(string(out))
 	}
 	words, ok := splitShellWords(command)
 	if !ok {
-		if strings.Contains(command, "-F") {
-			return "", fmt.Errorf("%s is not a plain command, so gk cannot read its -F option", source)
+		if sshHostOptionInText.MatchString(command) {
+			return nil, fmt.Errorf("%s is not a plain command, so gk cannot read its -F or HostName option", source)
 		}
-		return "", nil
+		return nil, nil
 	}
-	file := sshConfigOption(words)
-	if file == "" || file == "none" || filepath.IsAbs(file) {
-		return file, nil
+	options := sshHostOptions(words)
+	for i := 0; i < len(options); i += 2 {
+		file := options[i+1]
+		if options[i] != "-F" || file == "none" || filepath.IsAbs(file) {
+			continue
+		}
+		// git runs ssh in the top directory of the worktree.
+		top, _, err := runner.Run(ctx, "rev-parse", "--show-toplevel")
+		if err != nil {
+			return nil, fmt.Errorf("%s has the relative file %q, and there is no worktree to read it from", source, file)
+		}
+		options[i+1] = filepath.Join(strings.TrimRight(string(top), "\r\n"), file)
 	}
-	// git runs ssh in the top directory of the worktree.
-	top, _, err := runner.Run(ctx, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", fmt.Errorf("%s has the relative file %q, and there is no worktree to read it from", source, file)
-	}
-	return filepath.Join(strings.TrimRight(string(top), "\r\n"), file), nil
+	return options, nil
 }
 
-// sshArgOptions are the options of ssh that take an argument.
-const sshArgOptions = "BbcDEeFIiJLlmOoPpQRSWw"
+var sshHostOptionInText = regexp.MustCompile(`-F|(?i:hostname[ =])`)
 
-// sshConfigOption returns the argument of the last -F in an ssh command.
-func sshConfigOption(words []string) (file string) {
+const (
+	// sshArgOptions are the options of ssh that take an argument.
+	sshArgOptions = "BbcDEeFIiJLlmOoPpQRSWw"
+	// sshHostArgOptions are those that can change the host name: the config
+	// file, a config option, and the user, port and tag that a Match block of
+	// the config can ask for.
+	sshHostArgOptions = "FolpP"
+)
+
+// sshHostOptions returns the options of an ssh command that can change the
+// host name, each as two words: the option and its argument.
+func sshHostOptions(words []string) (options []string) {
 	// Variables can be set before the program.
 	for len(words) > 0 && strings.Contains(words[0], "=") {
 		words = words[1:]
@@ -193,13 +203,13 @@ func sshConfigOption(words []string) (file string) {
 				i++
 				arg = words[i]
 			}
-			if w[j] == 'F' {
-				file = arg
+			if arg != "" && strings.ContainsRune(sshHostArgOptions, rune(w[j])) {
+				options = append(options, "-"+w[j:j+1], arg)
 			}
 			break
 		}
 	}
-	return file
+	return options
 }
 
 // splitShellWords splits a plain shell command into its words, with quotes,

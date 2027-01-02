@@ -39,22 +39,22 @@ func TestSplitShellWords(t *testing.T) {
 	}
 }
 
-func TestSSHConfigOption(t *testing.T) {
+func TestSSHHostOptions(t *testing.T) {
 	for in, want := range map[string]string{
 		"ssh":                         "",
-		"ssh -F a":                    "a",
-		"ssh -Fa":                     "a",
-		"ssh -vF a":                   "a",
-		"/usr/bin/ssh -i k -F a -p 1": "a",
-		"ssh -F a -F b":               "b",
+		"ssh -F a":                    "-F a",
+		"ssh -Fa":                     "-F a",
+		"ssh -vF a":                   "-F a",
+		"/usr/bin/ssh -i k -F a -p 1": "-F a -p 1",
+		"ssh -F a -F b":               "-F a -F b",
 		"ssh -i -F a":                 "", // -F is the key file
-		"ssh -o IdentityFile=-F":      "",
-		"ssh host -F a":               "",
-		"LANG=C X=1 ssh -F a":         "a",
-		"ssh -F":                      "",
-		"ssh -F none":                 "none",
+		"ssh -o HostName=h -4 -oPort=2 -l me -P tag -J jump": "-o HostName=h -o Port=2 -l me -P tag",
+		"ssh host -F a":       "",
+		"LANG=C X=1 ssh -F a": "-F a",
+		"ssh -F":              "",
+		"ssh -F none":         "-F none",
 	} {
-		if got := sshConfigOption(strings.Fields(in)); got != want {
+		if got := strings.Join(sshHostOptions(strings.Fields(in)), " "); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
 	}
@@ -77,6 +77,11 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// For ssh, a user in an option comes before the one of the URL.
+	user := filepath.Join(dir, "user")
+	if err := os.WriteFile(user, []byte("Match originalhost gk-test-alias user me\n  HostName github.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	sub := filepath.Join(r.Dir, "sub")
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
@@ -90,6 +95,14 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 		{"the variable without a file wins", "ssh -v", "ssh -F '" + hub + "'", "is not github.com"},
 		{"a file relative to the worktree", unset, "ssh -F rel", ""},
 		{"a missing file", unset, "ssh -F /missing/cfg", "/missing/cfg"},
+		{"a host name", unset, "ssh -o HostName=github.com", ""},
+		{"a host name with a space", "ssh -i k -o 'hostname github.com'", "", ""},
+		{"a host name before the file", unset, "ssh -F '" + lab + "' -oHostName=github.com", ""},
+		{"another host name", "ssh -o HostName=gitlab.com -F '" + hub + "'", "", "gitlab.com in the SSH config"},
+		{"a file for a user", unset, "ssh -F '" + user + "' -o User=me", ""},
+		{"a file for another user", unset, "ssh -F '" + user + "'", `"gk-test-alias" is not github.com`},
+		{"a bad option", "ssh -o NoSuchOption=1", "", "nosuchoption"},
+		{"a shell script with a host name", "true; ssh -o HostName=github.com", "", "GIT_SSH_COMMAND is not a plain command"},
 		{"a shell script", unset, "true; ssh -F '" + hub + "'", "core.sshCommand is not a plain command"},
 		{"a shell script without a file", unset, "true; ssh", `"gk-test-alias" is not github.com`},
 	} {

@@ -18,10 +18,7 @@ import (
 // registers against the global rootCmd.
 func buildSyncCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
-	repo, verbose, dryRun, jsonOut, noColor := flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor
-	t.Cleanup(func() {
-		flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor = repo, verbose, dryRun, jsonOut, noColor
-	})
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")

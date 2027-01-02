@@ -16,7 +16,9 @@ import (
 
 // buildTimemachineCmd wires a detached cobra tree that mirrors gk's root
 // persistent flags so --repo threads through to RepoFlag().
-func buildTimemachineCmd(repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+func buildTimemachineCmd(t *testing.T, repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -51,7 +53,7 @@ func TestTimemachineRestore_MovesHEAD_Mixed(t *testing.T) {
 	repo.WriteFile("b.txt", "b")
 	repo.Commit("c2")
 
-	cmd, buf := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	cmd, buf := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("restore: %v (out=%q)", err, buf.String())
 	}
@@ -83,7 +85,7 @@ func TestTimemachineRestore_DryRun_NoMutation(t *testing.T) {
 	repo.WriteFile("b.txt", "b")
 	sha2 := repo.Commit("c2")
 
-	cmd, buf := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed", "--dry-run")
+	cmd, buf := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed", "--dry-run")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("dry-run: %v", err)
 	}
@@ -114,7 +116,7 @@ func TestTimemachineRestore_DirtyHard_Refused_WithoutForce(t *testing.T) {
 	repo.Commit("c2")
 	repo.WriteFile("a.txt", "dirty") // dirty tree
 
-	cmd, buf := buildTimemachineCmd(repo.Dir, sha1, "--mode", "hard")
+	cmd, buf := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "hard")
 	err := cmd.Execute()
 	if err == nil {
 		t.Fatalf("expected error on dirty+hard without --force/--autostash, got nil (out=%q)", buf.String())
@@ -134,7 +136,7 @@ func TestTimemachineRestore_UnknownMode_Refused(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	sha1 := repo.Commit("c1")
 
-	cmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "bogus")
+	cmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "bogus")
 	err := cmd.Execute()
 	if err == nil {
 		t.Fatal("expected error for unknown --mode, got nil")
@@ -152,7 +154,7 @@ func TestTimemachineRestore_UnresolvableRef_Refused(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	repo.Commit("c1")
 
-	cmd, _ := buildTimemachineCmd(repo.Dir, "does-not-exist", "--mode", "mixed")
+	cmd, _ := buildTimemachineCmd(t, repo.Dir, "does-not-exist", "--mode", "mixed")
 	err := cmd.Execute()
 	if err == nil {
 		t.Fatal("expected error for unresolvable ref, got nil")
@@ -162,7 +164,9 @@ func TestTimemachineRestore_UnresolvableRef_Refused(t *testing.T) {
 // --- list-backups -----------------------------------------------------------
 
 // buildListBackupsCmd mirrors buildTimemachineCmd but targets list-backups.
-func buildListBackupsCmd(repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+func buildListBackupsCmd(t *testing.T, repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -192,7 +196,7 @@ func TestTimemachineListBackups_Empty(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	repo.Commit("init")
 
-	cmd, buf := buildListBackupsCmd(repo.Dir)
+	cmd, buf := buildListBackupsCmd(t, repo.Dir)
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list-backups: %v", err)
 	}
@@ -212,13 +216,13 @@ func TestTimemachineListBackups_AfterRestore_SurfacesBackup(t *testing.T) {
 	repo.Commit("c2")
 
 	// Create a backup via gk timemachine restore.
-	restoreCmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	restoreCmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := restoreCmd.Execute(); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
 	// list-backups must surface the backup ref from that restore.
-	cmd, buf := buildListBackupsCmd(repo.Dir)
+	cmd, buf := buildListBackupsCmd(t, repo.Dir)
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list-backups: %v", err)
 	}
@@ -241,12 +245,12 @@ func TestTimemachineListBackups_JSON_NDJSONShape(t *testing.T) {
 	repo.WriteFile("b.txt", "b")
 	repo.Commit("c2")
 
-	restoreCmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	restoreCmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := restoreCmd.Execute(); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
-	cmd, buf := buildListBackupsCmd(repo.Dir, "--json")
+	cmd, buf := buildListBackupsCmd(t, repo.Dir, "--json")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list-backups --json: %v", err)
 	}
@@ -277,7 +281,9 @@ func TestTimemachineListBackups_JSON_NDJSONShape(t *testing.T) {
 
 // --- list (unified reflog + backup) ---------------------------------------
 
-func buildListCmd(repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+func buildListCmd(t *testing.T, repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -312,12 +318,12 @@ func TestTimemachineList_CombinesReflogAndBackup(t *testing.T) {
 	repo.Commit("c2")
 
 	// Create a backup via restore — list should then show both reflog entries and the backup.
-	restoreCmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	restoreCmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := restoreCmd.Execute(); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
-	cmd, buf := buildListCmd(repo.Dir, "--json")
+	cmd, buf := buildListCmd(t, repo.Dir, "--json")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -356,13 +362,13 @@ func TestTimemachineList_KindsFilter(t *testing.T) {
 	repo.WriteFile("b.txt", "b")
 	repo.Commit("c2")
 
-	restoreCmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	restoreCmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := restoreCmd.Execute(); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
 	// Only reflog → no backup kinds in output.
-	cmd, buf := buildListCmd(repo.Dir, "--json", "--kinds", "reflog")
+	cmd, buf := buildListCmd(t, repo.Dir, "--json", "--kinds", "reflog")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -375,7 +381,7 @@ func TestTimemachineList_KindsFilter(t *testing.T) {
 	}
 
 	// Only backup → no reflog kinds.
-	cmd2, buf2 := buildListCmd(repo.Dir, "--json", "--kinds", "backup")
+	cmd2, buf2 := buildListCmd(t, repo.Dir, "--json", "--kinds", "backup")
 	if err := cmd2.Execute(); err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -398,7 +404,7 @@ func TestTimemachineList_Limit(t *testing.T) {
 		repo.Commit("c" + string(rune('1'+i)))
 	}
 
-	cmd, buf := buildListCmd(repo.Dir, "--json", "--limit", "2", "--kinds", "reflog")
+	cmd, buf := buildListCmd(t, repo.Dir, "--json", "--limit", "2", "--kinds", "reflog")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -411,7 +417,9 @@ func TestTimemachineList_Limit(t *testing.T) {
 
 // --- show -----------------------------------------------------------------
 
-func buildShowCmd(repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+func buildShowCmd(t *testing.T, repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -440,7 +448,7 @@ func TestTimemachineShow_BasicCommit(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	sha := repo.Commit("test commit message")
 
-	cmd, buf := buildShowCmd(repo.Dir, sha)
+	cmd, buf := buildShowCmd(t, repo.Dir, sha)
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("show: %v", err)
 	}
@@ -468,7 +476,7 @@ func TestTimemachineShow_BackupRef_AddsContext(t *testing.T) {
 	repo.Commit("c2")
 
 	// Create a backup via restore.
-	restoreCmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	restoreCmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := restoreCmd.Execute(); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -481,7 +489,7 @@ func TestTimemachineShow_BackupRef_AddsContext(t *testing.T) {
 	}
 	backupRef := backups[0].Ref
 
-	cmd, buf := buildShowCmd(repo.Dir, backupRef)
+	cmd, buf := buildShowCmd(t, repo.Dir, backupRef)
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("show backup: %v (out=%q)", err, buf.String())
 	}
@@ -503,7 +511,7 @@ func TestTimemachineShow_InvalidRef(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	repo.Commit("c1")
 
-	cmd, _ := buildShowCmd(repo.Dir, "does-not-exist")
+	cmd, _ := buildShowCmd(t, repo.Dir, "does-not-exist")
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected error for unresolvable ref, got nil")
 	}
@@ -520,13 +528,13 @@ func TestTimemachineListBackups_KindFilter(t *testing.T) {
 	repo.Commit("c2")
 
 	// Create a timemachine-kind backup.
-	restoreCmd, _ := buildTimemachineCmd(repo.Dir, sha1, "--mode", "mixed")
+	restoreCmd, _ := buildTimemachineCmd(t, repo.Dir, sha1, "--mode", "mixed")
 	if err := restoreCmd.Execute(); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
 	// Filter to kind=undo → should find nothing.
-	cmd, buf := buildListBackupsCmd(repo.Dir, "--kind", "undo")
+	cmd, buf := buildListBackupsCmd(t, repo.Dir, "--kind", "undo")
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("list-backups: %v", err)
 	}
@@ -535,7 +543,7 @@ func TestTimemachineListBackups_KindFilter(t *testing.T) {
 	}
 
 	// Filter to kind=timemachine → should find the backup.
-	cmd2, buf2 := buildListBackupsCmd(repo.Dir, "--kind", "timemachine")
+	cmd2, buf2 := buildListBackupsCmd(t, repo.Dir, "--kind", "timemachine")
 	if err := cmd2.Execute(); err != nil {
 		t.Fatalf("list-backups: %v", err)
 	}

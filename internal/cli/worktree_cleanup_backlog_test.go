@@ -32,7 +32,7 @@ func TestWorktreeRemove_DeinitSubmodulesStatusFailure(t *testing.T) {
 	}
 	repo, wtPath := newMergedSubmoduleWorktree(t)
 	breakSubmodule(t, wtPath)
-	rm, buf := buildWorktreeCmd(repo.Dir, "remove", "--deinit-submodules", wtPath)
+	rm, buf := buildWorktreeCmd(t, repo.Dir, "remove", "--deinit-submodules", wtPath)
 	err := rm.Execute()
 	var he *hintError
 	if !errors.As(err, &he) || he.code != "worktree-status-failed" {
@@ -217,7 +217,7 @@ func TestWorktreeCleanup_StatusUnreadableIsKept(t *testing.T) {
 		t.Fatal("--discard-dirty made an unreadable worktree a candidate")
 	}
 
-	listJSON, jbuf := buildWorktreeCmd(repo.Dir, "list", "--json")
+	listJSON, jbuf := buildWorktreeCmd(t, repo.Dir, "list", "--json")
 	if err := listJSON.Execute(); err != nil {
 		t.Fatalf("worktree list --json: %v\n%s", err, jbuf.String())
 	}
@@ -231,7 +231,7 @@ func TestWorktreeCleanup_StatusUnreadableIsKept(t *testing.T) {
 		}
 	}
 
-	list, buf := buildWorktreeCmd(repo.Dir, "list")
+	list, buf := buildWorktreeCmd(t, repo.Dir, "list")
 	if err := list.Execute(); err != nil {
 		t.Fatalf("worktree list: %v\n%s", err, buf.String())
 	}

@@ -20,7 +20,9 @@ import (
 )
 
 // buildDiscardCmd wires a minimal cobra root with discard for tests.
-func buildDiscardCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildDiscardCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagJSON, "json", false, "")
@@ -54,7 +56,7 @@ func TestDiscard_RestoresIndexVersionAndSnapshotsFirst(t *testing.T) {
 	repo.Commit("v1")
 	repo.WriteFile("a.txt", "dirty")
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard failed: %v\nout: %s", err, buf.String())
 	}
@@ -81,7 +83,7 @@ func TestDiscard_KeepsStagedChanges(t *testing.T) {
 	repo.RunGit("add", "a.txt")
 	repo.WriteFile("a.txt", "worktree-only")
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard failed: %v\nout: %s", err, buf.String())
 	}
@@ -104,7 +106,7 @@ func TestDiscard_ScopesToPathspecAndKeepsUntracked(t *testing.T) {
 	repo.WriteFile("b.txt", "dirty-b")
 	repo.WriteFile("new.txt", "untracked")
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard failed: %v\nout: %s", err, buf.String())
 	}
@@ -126,7 +128,7 @@ func TestDiscard_NothingToDiscardWritesNoSnapshot(t *testing.T) {
 	repo.WriteFile("a.txt", "v1")
 	repo.Commit("v1")
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard on clean tree failed: %v\nout: %s", err, buf.String())
 	}
@@ -145,7 +147,7 @@ func TestDiscard_DryRunTouchesNothing(t *testing.T) {
 	repo.Commit("v1")
 	repo.WriteFile("a.txt", "dirty")
 
-	root, buf := buildDiscardCmd(repo.Dir, "--dry-run", "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "--dry-run", "a.txt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard --dry-run failed: %v\nout: %s", err, buf.String())
 	}
@@ -168,7 +170,7 @@ func TestDiscard_JSONContract(t *testing.T) {
 	repo.WriteFile("a.txt", "dirty")
 	repo.WriteFile("new.txt", "untracked")
 
-	root, buf := buildDiscardCmd(repo.Dir, "--json", ".")
+	root, buf := buildDiscardCmd(t, repo.Dir, "--json", ".")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard --json failed: %v\nout: %s", err, buf.String())
 	}
@@ -205,7 +207,7 @@ func TestDiscard_UnmergedPathsBlock(t *testing.T) {
 		t.Fatal("expected the merge to conflict")
 	}
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("discard on an unmerged path must be refused, out:\n%s", buf.String())
@@ -239,7 +241,7 @@ func TestDiscard_SnapshotFailureAbortsDiscard(t *testing.T) {
 	restore := makeTreeReadOnly(t, filepath.Join(repo.Dir, ".git", "objects"))
 	t.Cleanup(restore)
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	err := root.Execute()
 	restore() // let the asserts below use the repo normally
 	if err == nil {
@@ -327,7 +329,7 @@ func TestDiscard_StagedRenameWithWorktreeEdit(t *testing.T) {
 	repo.RunGit("mv", "a.txt", "b.txt")
 	repo.WriteFile("b.txt", "edited")
 
-	root, buf := buildDiscardCmd(repo.Dir, ".")
+	root, buf := buildDiscardCmd(t, repo.Dir, ".")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard failed: %v\nout: %s", err, buf.String())
 	}
@@ -359,7 +361,7 @@ func TestDiscard_ChecksOutInBatches(t *testing.T) {
 		repo.WriteFile(n, "dirty")
 	}
 
-	root, buf := buildDiscardCmd(repo.Dir, ".")
+	root, buf := buildDiscardCmd(t, repo.Dir, ".")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("batched discard failed: %v\nout: %s", err, buf.String())
 	}
@@ -379,7 +381,7 @@ func TestDiscard_RestoresWorktreeDeletedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, buf := buildDiscardCmd(repo.Dir, "a.txt")
+	root, buf := buildDiscardCmd(t, repo.Dir, "a.txt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("discard failed: %v\nout: %s", err, buf.String())
 	}

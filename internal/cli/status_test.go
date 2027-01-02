@@ -24,6 +24,7 @@ import (
 // newStatusCmd builds a fresh cobra command backed by runStatus for testing.
 func newStatusCmd(t *testing.T, repoDir string) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
+	restoreGlobalFlags(t)
 	buf := &bytes.Buffer{}
 	cmd := &cobra.Command{
 		Use:  "status",

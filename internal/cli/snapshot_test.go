@@ -17,7 +17,9 @@ import (
 
 // buildSnapshotCmd assembles the `gk snapshot` command tree (save + list +
 // restore) under a throwaway root so tests can drive it via SetArgs.
-func buildSnapshotCmd(repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+func buildSnapshotCmd(t *testing.T, repoDir string, args ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	root := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	root.PersistentFlags().BoolVar(&flagNoColor, "no-color", true, "")
@@ -55,7 +57,7 @@ func buildSnapshotCmd(repoDir string, args ...string) (*cobra.Command, *bytes.Bu
 
 func runSnap(t *testing.T, repoDir string, args ...string) string {
 	t.Helper()
-	root, buf := buildSnapshotCmd(repoDir, args...)
+	root, buf := buildSnapshotCmd(t, repoDir, args...)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("gk snapshot %s: %v\nout: %s", strings.Join(args, " "), err, buf.String())
 	}
@@ -163,7 +165,7 @@ func TestSnapshot_RestoreBacksUpDirtyTree(t *testing.T) {
 	repo.WriteFile("a.txt", "uncommitted-edit\n")
 
 	// @{1} does not exist (only one snapshot), so restore 1 must error.
-	root, buf := buildSnapshotCmd(repo.Dir, "snapshot", "restore", "1")
+	root, buf := buildSnapshotCmd(t, repo.Dir, "snapshot", "restore", "1")
 	if err := root.Execute(); err == nil {
 		t.Fatalf("expected error restoring non-existent @{1}, out: %s", buf.String())
 	}
@@ -217,7 +219,7 @@ func TestSnapshot_DiffShowsChanges(t *testing.T) {
 	}
 
 	// A non-existent index errors with a hint.
-	root, buf := buildSnapshotCmd(repo.Dir, "snapshot", "diff", "9")
+	root, buf := buildSnapshotCmd(t, repo.Dir, "snapshot", "diff", "9")
 	if err := root.Execute(); err == nil {
 		t.Fatalf("expected error for missing @{9}, out: %s", buf.String())
 	}

@@ -68,7 +68,9 @@ func TestResolveResetTarget_NoUpstream(t *testing.T) {
 }
 
 // buildResetCmd wires a minimal cobra root with reset for tests.
-func buildResetCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildResetCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -108,7 +110,7 @@ func TestReset_DryRunShowsPlan(t *testing.T) {
 	// set upstream on main -> origin/main
 	repo.RunGit("branch", "--set-upstream-to=origin/main", "main")
 
-	root, buf := buildResetCmd(repo.Dir, "--dry-run")
+	root, buf := buildResetCmd(t, repo.Dir, "--dry-run")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("reset --dry-run failed: %v\nout: %s", err, buf.String())
 	}
@@ -135,7 +137,7 @@ func TestReset_NonTTYRequiresYes(t *testing.T) {
 	repo.RunGit("fetch", "origin")
 	repo.RunGit("branch", "--set-upstream-to=origin/main", "main")
 
-	root, _ := buildResetCmd(repo.Dir)
+	root, _ := buildResetCmd(t, repo.Dir)
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error without --yes in non-TTY")
@@ -160,7 +162,7 @@ func TestReset_ToRemoteResolvesBranch(t *testing.T) {
 	repo.RunGit("fetch", "origin")
 	// Deliberately do NOT --set-upstream-to: --to-remote must work without it.
 
-	root, buf := buildResetCmd(repo.Dir, "--to-remote", "--dry-run")
+	root, buf := buildResetCmd(t, repo.Dir, "--to-remote", "--dry-run")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("reset --to-remote --dry-run failed: %v\nout: %s", err, buf.String())
 	}
@@ -176,7 +178,7 @@ func TestReset_ToRemoteAndToMutex(t *testing.T) {
 		t.Skip("integration test skipped in short mode")
 	}
 	repo := testutil.NewRepo(t)
-	root, _ := buildResetCmd(repo.Dir, "--to-remote", "--to", "origin/main", "--dry-run")
+	root, _ := buildResetCmd(t, repo.Dir, "--to-remote", "--to", "origin/main", "--dry-run")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 		t.Errorf("expected mutually-exclusive error, got %v", err)
@@ -193,7 +195,7 @@ func TestReset_PositionalRefIsToAlias(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	repo.Commit("a")
 
-	root, buf := buildResetCmd(repo.Dir, "main", "--dry-run")
+	root, buf := buildResetCmd(t, repo.Dir, "main", "--dry-run")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("reset main --dry-run failed: %v\nout: %s", err, buf.String())
 	}
@@ -212,7 +214,7 @@ func TestReset_PositionalAndToConflict(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	repo.Commit("a")
 
-	root, _ := buildResetCmd(repo.Dir, "main", "--to", "dev", "--dry-run")
+	root, _ := buildResetCmd(t, repo.Dir, "main", "--to", "dev", "--dry-run")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "cannot combine positional ref") {
 		t.Errorf("expected positional+--to conflict error, got %v", err)
@@ -233,7 +235,7 @@ func TestReset_DetachedDuringRebaseHint(t *testing.T) {
 		t.Fatalf("mkdir rebase-merge: %v", err)
 	}
 
-	root, _ := buildResetCmd(repo.Dir, "--to", "main", "--dry-run")
+	root, _ := buildResetCmd(t, repo.Dir, "--to", "main", "--dry-run")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected reset to fail on detached HEAD")
@@ -265,7 +267,7 @@ func TestReset_YesActuallyResets(t *testing.T) {
 	repo.WriteFile("local.txt", "local-only")
 	localSHA := repo.Commit("local wip")
 
-	root, buf := buildResetCmd(repo.Dir, "--yes")
+	root, buf := buildResetCmd(t, repo.Dir, "--yes")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("reset --yes failed: %v\nout: %s", err, buf.String())
 	}

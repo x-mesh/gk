@@ -142,7 +142,7 @@ func TestSnapshotHook_RefusesCorruptJSON(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root, buf := buildSnapshotCmd(t.TempDir(), "snapshot", "hook", "install", "--settings", path)
+	root, buf := buildSnapshotCmd(t, t.TempDir(), "snapshot", "hook", "install", "--settings", path)
 	if err := root.Execute(); err == nil {
 		t.Fatalf("corrupt JSON must error, out: %s", buf.String())
 	}

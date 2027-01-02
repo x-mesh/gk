@@ -17,6 +17,7 @@ import (
 // parsed entries plus the raw output for failure messages.
 func runJSONLog(t *testing.T, repo *testutil.Repo, extra ...string) ([]LogEntry, string) {
 	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repo.Dir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.5] - 2027-01-02
+
 ### Fixed
 
 - gk no longer leaves a worktree with staged deletions, or with a rebase that cannot finish, when that worktree takes a branch at the moment gk moves it. `gk merge --into`, `gk ship`, `gk refresh`, `gk pull --with-base`, `gk sync --fetch`, and the tracking repair of `gk doctor --fix` check the worktrees again after the move. If one took the old commit, they move the branch back and name the worktree. A `git checkout` that is still writing files in an existing worktree is not visible to gk, so that case remains.

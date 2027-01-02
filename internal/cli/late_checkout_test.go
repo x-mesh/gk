@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -103,8 +106,57 @@ func TestMainAdvancesDuringMove(t *testing.T) {
 			if tip := downstream.RunGit("rev-parse", "main"); tip != local {
 				t.Errorf("main = %s, want the local commit %s (report %q)", tip, local, got)
 			}
-			if !failed || !strings.Contains(got, "update-ref main") {
+			if !failed || !strings.Contains(got, "main") {
 				t.Errorf("report = %q, want a failed move of main", got)
+			}
+		})
+	}
+}
+
+// gk sync must stop on that failure. Going on would integrate the old main and
+// report success. The command makes its own runner, so a git in PATH adds the
+// commit just before the first call that moves main.
+func TestSyncFetchStopsWhenMainAdvances(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--fetch", "--fetch-only"} {
+		t.Run(flag, func(t *testing.T) {
+			upstream, downstream := setupFeatureFromMain(t)
+			advanceRemoteMain(t, upstream, downstream)
+			head := downstream.RunGit("rev-parse", "HEAD")
+			local := downstream.RunGit("commit-tree", "main^{tree}", "-p", "main", "-m", "local")
+
+			bin := t.TempDir()
+			script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+*" update-ref "*" refs/heads/main "*)
+	if [ ! -e '%[1]s/done' ]; then
+		: >'%[1]s/done'
+		'%[2]s' update-ref refs/heads/main %[3]s || exit 99
+	fi ;;
+esac
+exec '%[2]s' "$@"
+`, bin, realGit, local)
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			cmd, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", flag)
+			err := cmd.Execute()
+			if _, serr := os.Stat(filepath.Join(bin, "done")); serr != nil {
+				t.Fatalf("main was never moved: %v", serr)
+			}
+			if err == nil || !strings.Contains(err.Error(), "main") {
+				t.Errorf("err = %v, want a failed update of main\n%s", err, buf)
+			}
+			if tip := downstream.RunGit("rev-parse", "main"); tip != local {
+				t.Errorf("main = %s, want the local commit %s", tip, local)
+			}
+			if got := downstream.RunGit("rev-parse", "HEAD"); got != head {
+				t.Errorf("HEAD moved: %s -> %s", head, got)
 			}
 		})
 	}

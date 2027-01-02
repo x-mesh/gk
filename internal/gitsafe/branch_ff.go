@@ -54,7 +54,8 @@ type BranchFFResult struct {
 //
 //  1. classify — resolve the branch's current tip (oldSHA) and compare to
 //     newSHA: equal → FFUpToDate; oldSHA is an ancestor of newSHA → proceed;
-//     otherwise → FFBlocked (not fast-forwardable).
+//     otherwise → FFBlocked (not fast-forwardable). When git cannot compare
+//     them, nothing moves (FFError).
 //  2. guard — refuse (FFBlocked) when any worktree has the branch checked out,
 //     rebases it, or bisects from it. `git branch -f` refuses this for free; a
 //     bare `update-ref` would silently desync that worktree's index, or leave a
@@ -94,7 +95,13 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 	}
 
 	// oldSHA must be a strict ancestor of newSHA for a fast-forward.
-	if _, _, aerr := runner.Run(ctx, "merge-base", "--is-ancestor", oldSHA, newSHA); aerr != nil {
+	ff, aerr := git.IsAncestor(ctx, runner, oldSHA, newSHA)
+	if aerr != nil {
+		res.Outcome = FFError
+		res.Reason = "compare histories"
+		return res, fmt.Errorf("branch-ff: compare %s with %s: %w", branch, shortSHA(newSHA), aerr)
+	}
+	if !ff {
 		res.Outcome = FFBlocked
 		res.Reason = fmt.Sprintf("%s (%s) is not fast-forwardable to %s — histories diverged or it is ahead",
 			branch, shortSHA(oldSHA), shortSHA(newSHA))

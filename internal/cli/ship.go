@@ -555,16 +555,23 @@ func buildShipPlan(ctx context.Context, r git.Runner, cfg *config.Config, flags 
 	}
 	mergeToBase := false
 	if base != "" && branch != base {
+		canFF := false
+		if !flags.allowNonBase {
+			var ferr error
+			if canFF, ferr = git.IsAncestor(ctx, r, base, branch); ferr != nil {
+				return shipPlan{}, fmt.Errorf("ship: compare base %s with %s: %w", base, branch, ferr)
+			}
+		}
 		switch {
 		case flags.allowNonBase:
 			// Explicit opt-out: tag this branch in place, no merge.
-		case isAncestor(ctx, r, base, branch):
+		case canFF:
 			// Base can fast-forward to this branch — ship advances base and
 			// releases from it, so the tag lands on base, not the feature branch.
 			mergeToBase = true
 		default:
 			// Diverged base is a blocked precondition, not a hard failure:
-			// ship changed nothing. ship's gate is local (isAncestor(base,
+			// ship changed nothing. ship's gate is local (IsAncestor(base,
 			// branch)), so the fix is to bring base INTO the branch — `gk sync`
 			// rebases the branch onto its local base, after which base is an
 			// ancestor and ship can fast-forward. (pull --with-base updates the

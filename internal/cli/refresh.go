@@ -192,7 +192,13 @@ func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurr
 		return res
 	}
 	// Fast-forward only: local must be a strict ancestor of the remote.
-	if _, _, err := r.Run(ctx, "merge-base", "--is-ancestor", localRef, upstream); err != nil {
+	ff, err := git.IsAncestor(ctx, r, localRef, upstream)
+	if err != nil {
+		res.Status = refreshError
+		res.Note = firstLine(err.Error())
+		return res
+	}
+	if !ff {
 		res.Status = refreshDiverged
 		return res
 	}

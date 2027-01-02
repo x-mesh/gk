@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- gk no longer reports that histories diverged when git cannot compare them, for example because an object is missing. `gk merge --into`, `gk ship`, `gk refresh`, `gk pull --with-base`, and `gk sync --upstream-only` now show the error of git. Before, they advised steps such as `gk sync` or `gk pull`, which do not fix it.
+- `gk sync --fetch` and `gk sync --fetch-only` stop when git cannot compare the local base with `<remote>/<base>`. Before, they left the local base where it was without the reason, and `--fetch` integrated it without the fetched commits.
+
 ## [0.173.3] - 2027-01-02
 
 ### Fixed

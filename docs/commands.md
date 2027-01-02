@@ -4579,6 +4579,8 @@ gk pr --org [name]   # open PRs across a whole org/account, one search
 gk pr --mine         # only PRs you opened
 ```
 
+The host of an SSH remote can be an alias from `~/.ssh/config`, such as `git@work:owner/repo.git` or `work:owner/repo.git`. If the name does not contain `github`, gk asks `ssh -G` for its `HostName`. This opens no connection.
+
 #### Flags
 
 | Flag | Default | Description |

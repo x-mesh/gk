@@ -115,11 +115,8 @@ func rewriteRemoteRepo(raw, owner, repo string) (string, error) {
 	}
 
 	at := strings.LastIndex(raw, "@")
-	if at < 0 {
-		return "", fmt.Errorf("unsupported remote URL")
-	}
 	colonRel := strings.Index(raw[at+1:], ":")
-	if colonRel < 1 {
+	if colonRel < 1 || strings.Contains(raw[at+1:at+1+colonRel], "/") {
 		return "", fmt.Errorf("unsupported remote URL")
 	}
 	colon := at + 1 + colonRel

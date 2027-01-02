@@ -48,7 +48,7 @@ func maybeCreateRemoteAndRetry(cmd *cobra.Command, runner git.Runner, remote, br
 	if meta.Owner == "" || meta.Repo == "" {
 		return false, nil
 	}
-	if !isGitHubHost(meta.Host) {
+	if checkGitHubRemote(ctx, url, meta.Host) != nil {
 		return false, nil
 	}
 

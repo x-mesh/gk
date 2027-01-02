@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.7] - 2027-01-03
+
 ### Fixed
 
 - The `gk dash` screen keeps the PRs when only their query fails, and the issues when only theirs fails. It shows the error and the time of the last good read above the rows, and reads again at the plain interval. Before, the rows vanished, and with the live checks on, the next read was a minute later.

@@ -484,7 +484,7 @@ func (m *dashTUI) status() string {
 	case m.limited():
 		state = cellYellow("⏸ rate limited · retry at " + m.limitEnd().Local().Format("15:04:05"))
 	case m.err != nil:
-		state = cellRed("⚠ refresh failed: "+m.err.Error()) + cellFaint(" · last success "+dashClockTime(m.lastOK))
+		state = cellRed("⚠ refresh failed: "+strings.ReplaceAll(m.err.Error(), "\n", "; ")) + cellFaint(" · last success "+dashClockTime(m.lastOK))
 	case m.watch && m.live != nil && m.probePaused():
 		state = cellYellow("⏸ live paused · rate limited until " + m.probePausedUntil.Local().Format("15:04:05"))
 	case m.watch && m.live != nil && m.probeErr != nil:

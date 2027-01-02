@@ -44,7 +44,8 @@ no gh binary required) and lets you pick one interactively:
   gk clone                             # browse + pick from configured profiles
 
 It looks for a token in GH_TOKEN/GITHUB_TOKEN, then in gh's own stored
-auth (~/.config/gh/hosts.yml) if you've run 'gh auth login' before; with
+auth (~/.config/gh/hosts.yml, or 'gh auth token' when gh keeps the token in
+the system credential store) if you've run 'gh auth login' before; with
 none of those it falls back to unauthenticated (public repos only).
 
 Config keys (in .gk.yaml):

@@ -1088,7 +1088,7 @@ The repository list is fetched from `api.github.com` **directly over HTTP — no
 
 1. `GH_TOKEN`
 2. `GITHUB_TOKEN`
-3. `gh`'s own stored auth — `~/.config/gh/hosts.yml` (or `$GH_CONFIG_DIR`), read as a plain file, so a prior `gh auth login` is reused even when the CLI itself isn't on `PATH`.
+3. `gh`'s own stored auth — `~/.config/gh/hosts.yml` (or `$GH_CONFIG_DIR`), read as a plain file, so a prior `gh auth login` is reused even when the CLI itself isn't on `PATH`. If the file has a github.com login without a token, because `gh` keeps the token in the credential store of the system, gk runs `gh auth token`.
 
 With none of those, the request is unauthenticated: public repositories only, subject to GitHub's 60-requests/hour anonymous rate limit. SSH keys authenticate the git wire protocol (clone/push), **not** this REST API, so they are not a token source here — without a token, a profile's private repositories do not appear in the list. Profiles whose host is not github.com (e.g. a GitLab alias) are skipped in this mode; clone them by typing `owner/repo` or a URL directly.
 
@@ -4567,7 +4567,8 @@ List open pull requests via the GitHub search API. (The AI PR-description
 generator moved to `gk pr new` — see below.)
 
 Auth is resolved from `GH_TOKEN` / `GITHUB_TOKEN` / a prior `gh auth login`
-(read from `~/.config/gh/hosts.yml`; no `gh` binary is invoked). Without a
+(read from `~/.config/gh/hosts.yml`, or with `gh auth token` when `gh` keeps the
+token in the credential store of the system). Without a
 token only public results show, under a lower rate limit. When `gh` stored
 its token in the OS keyring, expose it with `export GH_TOKEN=$(gh auth token)`.
 
@@ -4850,6 +4851,7 @@ In a repository, gk dash takes `others` from the open PRs of the repository, and
 With `--org`, gk dash searches for `others`.
 Each block reads the newest 20 items.
 If GitHub has more items, the section header shows the shown count.
+In a repository, `mine` also takes your PRs from the open PRs of the repository, because the search of GitHub can miss a new PR. It does not if the search found more than 20.
 
 #### Flags
 
@@ -5026,6 +5028,10 @@ In one snapshot, the query has a limit of 15 seconds.
 
 gk dash reads the token from `GH_TOKEN`, then `GITHUB_TOKEN`, then the token of `gh auth login`.
 Without a token, gk dash stops before it sends a request.
+If the repository does not exist or the token cannot see it, gk dash stops with an error.
+
+The PR and issue queries have a limit of 30 seconds.
+After that, one snapshot stops with an error. The screen shows the error, keeps the last rows, and reads again at the next refresh.
 
 #### JSON
 

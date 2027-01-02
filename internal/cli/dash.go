@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -21,6 +22,29 @@ import (
 // dashAPIBase points the dashboard client at a test server. Empty uses
 // api.github.com.
 var dashAPIBase = ""
+
+// dashReadTimeout bounds the PR and issue queries of one read, and the lookup
+// of an --org owner. GitHub ends a query after about 10 s, so a longer silence
+// is a dead connection, and without a limit it would end the refreshes of the
+// screen. Tests shorten it.
+var dashReadTimeout = 30 * time.Second
+
+// dashPingAfter is how long a connection to GitHub is silent before it is
+// pinged, and how long the answer may take.
+const dashPingAfter = 10 * time.Second
+
+// dashHTTPClient drops an HTTP/2 connection that no longer answers. Go keeps
+// one that the network cut, for example during sleep, and sends every later
+// request on it, so a timeout alone would not bring the screen back.
+func dashHTTPClient(ping time.Duration) *http.Client {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultClient
+	}
+	t = t.Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: ping, PingTimeout: ping}
+	return &http.Client{Transport: t}
+}
 
 func init() {
 	rootCmd.AddCommand(newDashCmd())
@@ -166,7 +190,7 @@ func newDashEnv(ctx context.Context, cmd *cobra.Command, args []string) (dashEnv
 		return dashEnv{}, errors.New("gk dash needs a GitHub token: set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login'")
 	}
 	env := dashEnv{
-		client:        &ghapi.Client{Token: token, APIBase: dashAPIBase},
+		client:        &ghapi.Client{HTTP: dashHTTPClient(dashPingAfter), Token: token, APIBase: dashAPIBase},
 		runner:        &git.ExecRunner{Dir: RepoFlag()},
 		remote:        cfg.Remote,
 		baseBranch:    cfg.BaseBranch,
@@ -177,7 +201,9 @@ func newDashEnv(ctx context.Context, cmd *cobra.Command, args []string) (dashEnv
 	if env.remote == "" {
 		env.remote = "origin"
 	}
-	prefix, _, err := resolveGitHubScope(ctx, cmd, args, *cfg, env.runner, env.client)
+	scopeCtx, cancel := context.WithTimeout(ctx, dashReadTimeout)
+	defer cancel()
+	prefix, _, err := resolveGitHubScope(scopeCtx, cmd, args, *cfg, env.runner, env.client)
 	if err != nil {
 		return dashEnv{}, err
 	}
@@ -228,7 +254,9 @@ func collectDashRead(ctx context.Context, env dashEnv) (dashSnapshot, *dashInput
 		// Its result is only kept in local, for the call that has the merged PRs.
 		early.Go(func() { collectDashUnreleased(slowCtx, local, env.remote, env.baseBranch, nil) })
 	}
-	res, err := env.client.Dashboard(ctx, q)
+	readCtx, cancel := context.WithTimeout(ctx, dashReadTimeout)
+	defer cancel()
+	res, err := env.client.Dashboard(readCtx, q)
 	if err != nil {
 		stopSlow()
 		early.Wait()

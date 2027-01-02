@@ -6,15 +6,21 @@
 package github
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// ResolveToken finds a GitHub API token without shelling out to `gh` or
-// requiring one to be installed. SSH keys authenticate the git wire
+// ghTokenTimeout bounds `gh auth token`: a locked credential store can wait for
+// the user.
+const ghTokenTimeout = 5 * time.Second
+
+// ResolveToken finds a GitHub API token without requiring `gh` to be installed. SSH keys authenticate the git wire
 // protocol (clone/push) but not this REST API, so they are not a source
 // here — listing repositories needs a bearer token.
 //
@@ -25,6 +31,8 @@ import (
 //  2. gh's own stored auth (~/.config/gh/hosts.yml, or $GH_CONFIG_DIR) —
 //     read as a plain file, not invoked as a binary, so a prior
 //     `gh auth login` is reused even where the CLI itself isn't on PATH.
+//  3. `gh auth token`, only when that file has a github.com login without a
+//     token: gh keeps the token in the system credential store by default.
 //
 // Returns "" when none of the above yield a token; callers fall back to
 // an unauthenticated request (public repos only, lower rate limit).
@@ -63,9 +71,25 @@ func tokenFromGHConfig() string {
 		return ""
 	}
 	for host, entry := range hosts {
-		if strings.EqualFold(host, "github.com") && entry.OauthToken != "" {
+		if !strings.EqualFold(host, "github.com") {
+			continue
+		}
+		if entry.OauthToken != "" {
 			return entry.OauthToken
 		}
+		return tokenFromGHCommand()
 	}
 	return ""
+}
+
+func tokenFromGHCommand() string {
+	ctx, cancel := context.WithTimeout(context.Background(), ghTokenTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	cmd.WaitDelay = time.Second // a child of gh can keep the pipe open
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

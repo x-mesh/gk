@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.3] - 2027-01-02
+
 ### Fixed
 
 - `gk init` writes the right `base_branch` when a local branch or a tag is called `origin/<branch>`. Before, it wrote `remotes/origin/<branch>`.

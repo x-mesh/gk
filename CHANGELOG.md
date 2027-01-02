@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.9] - 2027-01-03
+
 ### Fixed
 
 - For an SSH alias in the remote URL, gk uses the SSH command of git from `GIT_SSH_COMMAND` or `core.sshCommand`. The options that can change the host apply, such as `-F` and `-o HostName`. If the command needs a shell, for example for `$(...)` or `;`, gk runs it with `sh` and adds `-G`, in the same way as git runs it for a fetch. Before, gk read only the default SSH config files.

@@ -92,7 +92,11 @@ func TestBranchFF_WorktreeTakesBranchDuringMove(t *testing.T) {
 				repo.RunGit("branch", "feature")
 				repo.WriteFile("new", "new\n")
 				next := repo.Commit("next")
-				wt := filepath.Join(t.TempDir(), "wt")
+				dir, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				wt := filepath.Join(dir, "wt")
 				repo.RunGit("worktree", "add", "-q", wt, "side")
 				w := testutil.Attach(t, wt)
 				w.WriteFile("f", "side\n")
@@ -109,6 +113,9 @@ func TestBranchFF_WorktreeTakesBranchDuringMove(t *testing.T) {
 				res, err := BranchFF(context.Background(), h, fixedTime(), "merge", "feature", next)
 				if err != nil || res.Outcome != want {
 					t.Errorf("BranchFF = %+v, %v; want outcome %d", res, err, want)
+				}
+				if want == FFBlocked && !strings.Contains(res.Reason, " in "+wt) {
+					t.Errorf("reason = %q, want the worktree %s", res.Reason, wt)
 				}
 				if got := repo.RunGit("rev-parse", "feature"); got != tip {
 					t.Errorf("feature = %s, want %s", got, tip)

@@ -28,30 +28,33 @@ func (b beforeMove) Run(ctx context.Context, args ...string) ([]byte, []byte, er
 }
 
 // moveMain holds the commands that move main without a backup ref, and returns
-// what each one reports.
-var moveMain = map[string]func(git.Runner) string{
-	"refresh": func(r git.Runner) string {
+// what each one reports and whether it reports a failure.
+var moveMain = map[string]func(git.Runner) (string, bool){
+	"refresh": func(r git.Runner) (string, bool) {
 		res := refreshOne(context.Background(), r, "origin", "main", false)
-		return string(res.Status) + " " + res.Note
+		return string(res.Status) + " " + res.Note, res.Status == refreshError
 	},
-	"pull --with-base": func(r git.Runner) string {
+	"pull --with-base": func(r git.Runner) (string, bool) {
 		buf := &bytes.Buffer{}
 		out := ffSyncBranch(context.Background(), r, buf, "origin", "main", true, branchLabeler("main"))
-		return out.Result + " " + buf.String()
+		return out.Result + " " + buf.String(), out.Result == "error"
 	},
-	"sync --fetch": func(r git.Runner) string {
+	"sync --fetch": func(r git.Runner) (string, bool) {
 		_, _, use, err := fastForwardLocalBase(context.Background(), r, "main", "origin")
-		if err != nil || use == nil {
-			return "no use reported"
+		if err != nil {
+			return err.Error(), true
 		}
-		return use.String()
+		if use == nil {
+			return "no use reported", false
+		}
+		return use.String(), false
 	},
-	"doctor": func(r git.Runner) string {
+	"doctor": func(r git.Runner) (string, bool) {
 		o := untrackedDivergent{Branch: "main", Implicit: "origin/main", Behind: 1}
 		if err := applyBranchTrackingFix(context.Background(), r, "ff", o, false); err != nil {
-			return err.Error()
+			return err.Error(), true
 		}
-		return "no error"
+		return "no error", false
 	},
 }
 
@@ -69,7 +72,7 @@ func TestMainCheckedOutDuringMove(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(dir, "wt")
-			got := run(beforeMove{&git.ExecRunner{Dir: downstream.Dir}, func() {
+			got, _ := run(beforeMove{&git.ExecRunner{Dir: downstream.Dir}, func() {
 				downstream.RunGit("worktree", "add", "-q", path, "main")
 			}, new(bool)})
 			if !strings.Contains(got, "checked out in "+path) {
@@ -85,7 +88,8 @@ func TestMainCheckedOutDuringMove(t *testing.T) {
 	}
 }
 
-// A commit that lands on main after the fast-forward check must survive.
+// A commit that lands on main after the fast-forward check must survive, and
+// the command must say that it did not move main.
 func TestMainAdvancesDuringMove(t *testing.T) {
 	for name, run := range moveMain {
 		t.Run(name, func(t *testing.T) {
@@ -93,11 +97,14 @@ func TestMainAdvancesDuringMove(t *testing.T) {
 			advanceRemoteMain(t, upstream, downstream)
 			downstream.RunGit("fetch", "-q", "origin")
 			local := downstream.RunGit("commit-tree", "main^{tree}", "-p", "main", "-m", "local")
-			got := run(beforeMove{&git.ExecRunner{Dir: downstream.Dir}, func() {
+			got, failed := run(beforeMove{&git.ExecRunner{Dir: downstream.Dir}, func() {
 				downstream.RunGit("update-ref", "refs/heads/main", local)
 			}, new(bool)})
 			if tip := downstream.RunGit("rev-parse", "main"); tip != local {
 				t.Errorf("main = %s, want the local commit %s (report %q)", tip, local, got)
+			}
+			if !failed || !strings.Contains(got, "update-ref main") {
+				t.Errorf("report = %q, want a failed move of main", got)
 			}
 		})
 	}

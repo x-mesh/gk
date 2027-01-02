@@ -13,6 +13,7 @@ import (
 type BranchHold struct {
 	Op       string // "rebase" or "bisect"
 	Worktree string // path of the linked worktree; "" for the main worktree
+	Tip      string // for a rebase, the commit that the branch pointed at when it began
 }
 
 // FindBranchHold reports the rebase or bisect that holds branch in any worktree
@@ -23,12 +24,12 @@ type BranchHold struct {
 //
 // A file that exists and cannot be read is an error, not "no hold".
 func FindBranchHold(commonDir, branch string) (*BranchHold, error) {
-	op, err := heldBy(commonDir, branch)
+	op, tip, err := heldBy(commonDir, branch)
 	if err != nil {
 		return nil, err
 	}
 	if op != "" {
-		return &BranchHold{Op: op}, nil
+		return &BranchHold{Op: op, Tip: tip}, nil
 	}
 	admin := filepath.Join(commonDir, "worktrees")
 	entries, err := os.ReadDir(admin)
@@ -37,7 +38,7 @@ func FindBranchHold(commonDir, branch string) (*BranchHold, error) {
 	}
 	for _, e := range entries {
 		dir := filepath.Join(admin, e.Name())
-		op, err := heldBy(dir, branch)
+		op, tip, err := heldBy(dir, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -51,42 +52,49 @@ func FindBranchHold(commonDir, branch string) (*BranchHold, error) {
 			}
 			path = filepath.Dir(link)
 		}
-		return &BranchHold{Op: op, Worktree: path}, nil
+		return &BranchHold{Op: op, Worktree: path, Tip: tip}, nil
 	}
 	return nil, nil
 }
 
 // heldBy reads the files that git's own check reads in one worktree's git dir.
-func heldBy(gitDir, branch string) (string, error) {
+func heldBy(gitDir, branch string) (op, tip string, err error) {
 	ref := "refs/heads/" + branch
-	for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name"} {
-		lines, err := readLines(filepath.Join(gitDir, name))
+	for _, state := range []string{"rebase-merge", "rebase-apply"} {
+		lines, err := readLines(filepath.Join(gitDir, state, "head-name"))
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if lines[0] == ref {
-			return "rebase", nil
+			orig, err := readLines(filepath.Join(gitDir, state, "orig-head"))
+			if err != nil {
+				return "", "", err
+			}
+			return "rebase", orig[0], nil
 		}
 	}
 	// `rebase --update-refs` records each other branch that it will move as
 	// three lines: the ref, its old tip, and its new tip.
 	lines, err := readLines(filepath.Join(gitDir, "rebase-merge", "update-refs"))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for i := 0; i < len(lines); i += 3 {
 		if lines[i] == ref {
-			return "rebase", nil
+			if i+1 < len(lines) {
+				tip = lines[i+1]
+			}
+			return "rebase", tip, nil
 		}
 	}
 	lines, err = readLines(filepath.Join(gitDir, "BISECT_START"))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if strings.TrimPrefix(lines[0], "refs/heads/") == branch {
-		return "bisect", nil
+		return "bisect", "", nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // readLines returns the lines of a file, and one empty line for a missing file.

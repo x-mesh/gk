@@ -169,11 +169,21 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 	// is not, the branch has one of two shapes that need opposite advice, so
 	// distinguish them rather than lumping both under "diverged" with a pull
 	// suggestion that does nothing for the ahead-only case.
-	if _, _, err := runner.Run(ctx, "merge-base", "--is-ancestor", oldSHA, newSHA); err != nil {
+	ff, err := git.IsAncestor(ctx, runner, oldSHA, newSHA)
+	ahead := false
+	if err == nil && !ff {
+		ahead, err = git.IsAncestor(ctx, runner, newSHA, oldSHA)
+	}
+	if err != nil {
+		printNote(w, fmt.Sprintf("base '%s' not synced — cannot compare it with %s: %v", branch, remoteRef, err))
+		outcome.Result = "error"
+		return outcome
+	}
+	if !ff {
 		// Remote tip is an ancestor of the local tip → the branch is strictly
 		// ahead: nothing to integrate, the commits simply are not pushed yet.
 		// The fix is push, not pull.
-		if _, _, rerr := runner.Run(ctx, "merge-base", "--is-ancestor", newSHA, oldSHA); rerr == nil {
+		if ahead {
 			summary := fmt.Sprintf("base '%s' ahead of %s — local commits not pushed", branch, remoteRef)
 			if n := countRevs(ctx, runner, newSHA+".."+oldSHA); n > 0 {
 				summary = fmt.Sprintf("base '%s' ahead of %s — %d commit%s not pushed", branch, remoteRef, n, plural(n))
@@ -202,16 +212,52 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 	// Compare-and-swap on the old SHA so a concurrent ref update (another
 	// gk/git process) fails loudly instead of being silently overwritten.
 	reason := fmt.Sprintf("gk pull --with-base: fast-forward to %s", remoteRef)
-	if _, stderr, err := runner.Run(ctx, "update-ref", "-m", reason, "refs/heads/"+branch, newSHA, oldSHA); err != nil {
-		printNote(w, fmt.Sprintf("base '%s' not synced — update-ref failed: %s",
-			branch, strings.TrimSpace(string(stderr))))
+	use, moved, err := gitsafe.MoveBranch(ctx, runner, reason, branch, newSHA, oldSHA)
+	if err != nil {
+		state := "not synced"
+		if moved {
+			state = "needs a check"
+		}
+		printNote(w, fmt.Sprintf("base '%s' %s — %v", branch, state, err))
 		outcome.Result = "error"
+		return outcome
+	}
+	if use != nil {
+		printNote(w, fmt.Sprintf("base '%s' not synced — %s", branch, use), branchUseRemedy(use))
+		outcome.Result = "skipped-worktree"
 		return outcome
 	}
 	fmt.Fprintln(w, label(branch)+successLinef("fast-forwarded", "%s → %s", shortSHA(oldSHA), shortSHA(newSHA)))
 	outcome.Result = "fast-forwarded"
 	outcome.Post = newSHA
 	return outcome
+}
+
+// moveUnusedBranch fast-forwards a local branch to target, or returns the
+// worktree that uses it. The fast-forward is decided on the same two commits
+// that the move names, so a commit that lands in between is not dropped.
+func moveUnusedBranch(ctx context.Context, runner git.Runner, verb, branch, target string) (*gitsafe.BranchUse, error) {
+	oldSHA, err := gitsafe.ResolveRef(ctx, runner, "refs/heads/"+branch)
+	if err != nil {
+		return nil, err
+	}
+	newSHA, err := gitsafe.ResolveRef(ctx, runner, target)
+	if err != nil {
+		return nil, err
+	}
+	ff, err := git.IsAncestor(ctx, runner, oldSHA, newSHA)
+	if err != nil {
+		return nil, err
+	}
+	if !ff {
+		return nil, fmt.Errorf("%s (%s) cannot fast-forward to %s", branch, shortSHA(oldSHA), shortSHA(newSHA))
+	}
+	use, err := gitsafe.FindBranchUse(ctx, runner, branch)
+	if err != nil || use != nil {
+		return use, err
+	}
+	use, _, err = gitsafe.MoveBranch(ctx, runner, fmt.Sprintf("%s: fast-forward to %s", verb, shortSHA(newSHA)), branch, newSHA, oldSHA)
+	return use, err
 }
 
 // branchUseRemedy says how to update a branch that gk left alone because a

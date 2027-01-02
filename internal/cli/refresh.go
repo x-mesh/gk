@@ -11,7 +11,6 @@ import (
 
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
-	"github.com/x-mesh/gk/internal/gitsafe"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -192,7 +191,13 @@ func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurr
 		return res
 	}
 	// Fast-forward only: local must be a strict ancestor of the remote.
-	if _, _, err := r.Run(ctx, "merge-base", "--is-ancestor", localRef, upstream); err != nil {
+	ff, err := git.IsAncestor(ctx, r, localRef, upstream)
+	if err != nil {
+		res.Status = refreshError
+		res.Note = firstLine(err.Error())
+		return res
+	}
+	if !ff {
 		res.Status = refreshDiverged
 		return res
 	}
@@ -204,7 +209,7 @@ func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurr
 			return res
 		}
 	} else {
-		use, err := gitsafe.FindBranchUse(ctx, r, branch)
+		use, err := moveUnusedBranch(ctx, r, "gk refresh", branch, upstream)
 		if err != nil {
 			res.Status = refreshError
 			res.Note = firstLine(err.Error())
@@ -213,17 +218,6 @@ func refreshOne(ctx context.Context, r git.Runner, remote, branch string, isCurr
 		if use != nil {
 			res.Status = refreshInUse
 			res.Note = fmt.Sprintf("%s — %s", use, branchUseRemedy(use))
-			return res
-		}
-		full, _, err := r.Run(ctx, "rev-parse", upstream)
-		if err != nil {
-			res.Status = refreshError
-			res.Note = err.Error()
-			return res
-		}
-		if _, stderr, err := r.Run(ctx, "update-ref", localRef, strings.TrimSpace(string(full))); err != nil {
-			res.Status = refreshError
-			res.Note = firstLine(string(stderr))
 			return res
 		}
 	}

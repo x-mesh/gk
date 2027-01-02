@@ -213,7 +213,9 @@ First match wins:
 When `origin/<self>` is strictly ahead of the local branch — e.g., another
 machine pushed earlier — gk fast-forwards before integrating the base. If
 `origin/<self>` has diverged from local, the self-FF step is skipped and
-the divergence is resolved by the base integration. This makes
+the divergence is resolved by the base integration. If git cannot compare
+the two or cannot fast-forward, for example because an untracked file is in
+the way, gk stops before the base integration and shows the git error. This makes
 `gk sync` safe to run on multi-machine workflows without thinking about
 order: a single command catches up to both your remote self *and* your
 base.

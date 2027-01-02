@@ -44,3 +44,14 @@ func TestMain(m *testing.M) {
 	flagJSON = false
 	os.Exit(m.Run())
 }
+
+// restoreGlobalFlags restores the globals behind the persistent root flags when
+// the test ends. Binding a flag to one of them with StringVar or BoolVar also
+// changes its value.
+func restoreGlobalFlags(t *testing.T) {
+	t.Helper()
+	repo, verbose, dryRun, jsonOut, noColor := flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor
+	t.Cleanup(func() {
+		flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor = repo, verbose, dryRun, jsonOut, noColor
+	})
+}

@@ -12,7 +12,9 @@ import (
 	"github.com/x-mesh/gk/internal/testutil"
 )
 
-func buildWipeCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildWipeCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -41,7 +43,7 @@ func TestWipe_DryRunShowsPlan(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	repo.WriteFile("extra.txt", "untracked\n")
 
-	root, buf := buildWipeCmd(repo.Dir, "--dry-run")
+	root, buf := buildWipeCmd(t, repo.Dir, "--dry-run")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("wipe --dry-run: %v\nout: %s", err, buf.String())
 	}
@@ -65,7 +67,7 @@ func TestWipe_YesRemovesUntracked(t *testing.T) {
 	repo.WriteFile("extra.txt", "untracked\n")
 	preSHA := repo.RunGit("rev-parse", "HEAD")
 
-	root, buf := buildWipeCmd(repo.Dir, "--yes")
+	root, buf := buildWipeCmd(t, repo.Dir, "--yes")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("wipe --yes: %v\nout: %s", err, buf.String())
 	}
@@ -98,7 +100,7 @@ func TestWipe_NonTTYRequiresYes(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 
-	root, _ := buildWipeCmd(repo.Dir)
+	root, _ := buildWipeCmd(t, repo.Dir)
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error without --yes in non-TTY")
@@ -125,7 +127,7 @@ func TestWipe_RefusesInProgressRebase(t *testing.T) {
 		t.Fatalf("mkdir rebase-merge: %v", err)
 	}
 
-	root, _ := buildWipeCmd(repo.Dir, "--yes")
+	root, _ := buildWipeCmd(t, repo.Dir, "--yes")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected wipe to refuse during rebase, got nil")

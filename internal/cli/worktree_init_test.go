@@ -297,7 +297,7 @@ func TestWorktreeInit_DryRunSaveSkipsWrite(t *testing.T) {
 	repo.WriteFile(".gitignore", "node_modules\n")
 	repo.Commit("init")
 
-	root, buf := buildWorktreeCmd(repo.Dir, "init", repo.Dir, "--save", "--dry-run")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "init", repo.Dir, "--save", "--dry-run")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("init: %v\n%s", err, buf.String())
 	}
@@ -334,7 +334,7 @@ func TestWorktreeInit_AnchorsToTargetRepo(t *testing.T) {
 	repoB.RunGit("worktree", "add", wtB, "-b", "feat")
 
 	// Caller is anchored at repo A, but the target is repo B's worktree.
-	root, buf := buildWorktreeCmd(repoA.Dir, "init", wtB)
+	root, buf := buildWorktreeCmd(t, repoA.Dir, "init", wtB)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("init: %v\n%s", err, buf.String())
 	}

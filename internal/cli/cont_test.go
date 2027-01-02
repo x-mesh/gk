@@ -48,6 +48,7 @@ func setupRebaseConflict(t *testing.T) *testutil.Repo {
 }
 
 func TestRunContinue_NoStateInProgress(t *testing.T) {
+	restoreGlobalFlags(t)
 	r := testutil.NewRepo(t)
 
 	cmd := &cobra.Command{Use: "continue"}
@@ -107,6 +108,7 @@ func TestRunContinue_UnmergedWithoutOperationSuggestsResolve(t *testing.T) {
 }
 
 func TestRunContinue_RebaseConflictResolvedAndContinue(t *testing.T) {
+	restoreGlobalFlags(t)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not found")
 	}
@@ -162,6 +164,7 @@ func TestRunContinue_RebaseConflictResolvedAndContinue(t *testing.T) {
 // must finish without an editor even when the shell's GIT_EDITOR would
 // block (the invisible-vim hang).
 func TestRunContinue_UntrackedLeftoverStaysOut(t *testing.T) {
+	restoreGlobalFlags(t)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not found")
 	}
@@ -192,6 +195,7 @@ func TestRunContinue_UntrackedLeftoverStaysOut(t *testing.T) {
 }
 
 func TestRunAbort_RebaseConflictAborted(t *testing.T) {
+	restoreGlobalFlags(t)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not found")
 	}

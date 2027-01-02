@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `gk rebase --plan` removes its `gk-rebase-*` temporary directory in every case. Before, it left the directory in the temporary directory of the system after a `--dry-run` with `--json`, a conflict, or an error.
+- `gk sync` stops with the git error when it cannot catch up with `origin/<self>`, because git cannot compare the two or because an untracked file is in the way. Before, it skipped that step without a message, integrated the base without the commits on `origin/<self>`, and reported success. A branch that has diverged from `origin/<self>` is still skipped.
+
+## [0.173.5] - 2027-01-02
+
+### Fixed
+
+- gk no longer leaves a worktree with staged deletions, or with a rebase that cannot finish, when that worktree takes a branch at the moment gk moves it. `gk merge --into`, `gk ship`, `gk refresh`, `gk pull --with-base`, `gk sync --fetch`, and the tracking repair of `gk doctor --fix` check the worktrees again after the move. If one took the old commit, they move the branch back and name the worktree. A `git checkout` that is still writing files in an existing worktree is not visible to gk, so that case remains.
+- `gk refresh`, `gk sync --fetch`, and `gk doctor --fix` stop when a local branch gets a new commit while they update it. Before, they could overwrite that commit.
+
+## [0.173.4] - 2027-01-02
+
+### Fixed
+
+- gk no longer reports that histories diverged when git cannot compare them, for example because an object is missing. `gk merge --into`, `gk ship`, `gk refresh`, `gk pull --with-base`, and `gk sync --upstream-only` now show the error of git. Before, they advised steps such as `gk sync` or `gk pull`, which do not fix it.
+- `gk sync --fetch` and `gk sync --fetch-only` stop when git cannot compare the local base with `<remote>/<base>`. Before, they left the local base where it was without the reason, and `--fetch` integrated it without the fetched commits.
 
 ## [0.173.3] - 2027-01-02
 

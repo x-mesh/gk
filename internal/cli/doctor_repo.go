@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/x-mesh/gk/internal/git"
-	"github.com/x-mesh/gk/internal/gitsafe"
 	"github.com/x-mesh/gk/internal/ui"
 )
 
@@ -704,19 +703,12 @@ func applyBranchTrackingFix(ctx context.Context, runner git.Runner, choice strin
 		}
 		return nil
 	}
-	use, err := gitsafe.FindBranchUse(ctx, runner, o.Branch)
+	use, err := moveUnusedBranch(ctx, runner, "gk doctor", o.Branch, o.Implicit)
 	if err != nil {
-		return fmt.Errorf("tracking is set, but %s was not fast-forwarded: %w", o.Branch, err)
+		return fmt.Errorf("tracking is set, but the fast-forward of %s failed: %w", o.Branch, err)
 	}
 	if use != nil {
 		return fmt.Errorf("tracking is set, but %s was not fast-forwarded: %s — %s", o.Branch, use, branchUseRemedy(use))
-	}
-	sha, _, err := runner.Run(ctx, "rev-parse", o.Implicit)
-	if err != nil {
-		return fmt.Errorf("rev-parse %s: %w", o.Implicit, err)
-	}
-	if _, stderr, err := runner.Run(ctx, "update-ref", "refs/heads/"+o.Branch, strings.TrimSpace(string(sha))); err != nil {
-		return fmt.Errorf("update-ref %s: %w (%s)", o.Branch, err, strings.TrimSpace(string(stderr)))
 	}
 	return nil
 }

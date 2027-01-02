@@ -162,7 +162,7 @@ func TestMergeSubjectKeepsShortRemoteName(t *testing.T) {
 		advanceRemoteMain(t, upstream, downstream)
 		downstream.WriteFile("local.txt", "local\n")
 		downstream.Commit("local")
-		root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch", "--strategy", "merge")
+		root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch", "--strategy", "merge")
 		if err := root.Execute(); err != nil {
 			t.Fatalf("sync: %v\n%s", err, buf)
 		}
@@ -181,7 +181,7 @@ func TestRefresh_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
 				shadowRemoteRef(t, downstream, kind, "origin/main")
 				downstream.Checkout(current)
 
-				root, buf := buildRefreshCmd(downstream.Dir, "main")
+				root, buf := buildRefreshCmd(t, downstream.Dir, "main")
 				if err := root.Execute(); err != nil {
 					t.Fatalf("refresh: %v\n%s", err, buf)
 				}
@@ -250,7 +250,7 @@ func TestSync_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
 			return downstream, remoteTip
 		}
 		run := func(t *testing.T, repo *testutil.Repo, args ...string) string {
-			root, buf := buildSyncCmd(repo.Dir, args...)
+			root, buf := buildSyncCmd(t, repo.Dir, args...)
 			if err := root.Execute(); err != nil {
 				t.Fatalf("sync: %v\n%s", err, buf)
 			}
@@ -298,7 +298,7 @@ func TestSyncUpstreamOnly_MissingTrackingRef(t *testing.T) {
 	_, downstream := setupFeatureFromMain(t)
 	downstream.Checkout("main")
 	downstream.RunGit("update-ref", "-d", "refs/remotes/origin/main")
-	root, buf := buildSyncCmd(downstream.Dir, "--upstream-only", "--no-fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--upstream-only", "--no-fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync: %v\n%s", err, buf)
 	}
@@ -318,7 +318,7 @@ func TestSync_IgnoresTagNamedLikeBase(t *testing.T) {
 	}
 	t.Run("integrate", func(t *testing.T) {
 		repo, tip := setup(t)
-		root, buf := buildSyncCmd(repo.Dir, "--base", "main")
+		root, buf := buildSyncCmd(t, repo.Dir, "--base", "main")
 		if err := root.Execute(); err != nil {
 			t.Fatalf("sync: %v\n%s", err, buf)
 		}
@@ -331,7 +331,7 @@ func TestSync_IgnoresTagNamedLikeBase(t *testing.T) {
 	})
 	t.Run("fetch only", func(t *testing.T) {
 		repo, _ := setup(t)
-		root, buf := buildSyncCmd(repo.Dir, "--base", "main", "--fetch-only")
+		root, buf := buildSyncCmd(t, repo.Dir, "--base", "main", "--fetch-only")
 		if err := root.Execute(); err != nil {
 			t.Fatalf("sync: %v\n%s", err, buf)
 		}
@@ -346,7 +346,7 @@ func TestSyncMergeSubjectKeepsShortBaseName(t *testing.T) {
 	repo.RunGit("update-ref", "refs/heads/main", repo.RunGit("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "new main"))
 	repo.WriteFile("local.txt", "local\n")
 	repo.Commit("local")
-	root, buf := buildSyncCmd(repo.Dir, "--base", "main", "--strategy", "merge")
+	root, buf := buildSyncCmd(t, repo.Dir, "--base", "main", "--strategy", "merge")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync: %v\n%s", err, buf)
 	}

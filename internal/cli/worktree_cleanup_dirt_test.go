@@ -68,7 +68,7 @@ func TestRemoveDisposableFiles_RefusesEscape(t *testing.T) {
 func addCleanupWorktree(t *testing.T, repoDir, name string) string {
 	t.Helper()
 	wtPath := filepath.Join(t.TempDir(), name)
-	root, buf := buildWorktreeCmd(repoDir, "add", "--no-init", "-b", wtPath, name)
+	root, buf := buildWorktreeCmd(t, repoDir, "add", "--no-init", "-b", wtPath, name)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add worktree %s: %v\nout: %s", name, err, buf.String())
 	}
@@ -88,7 +88,7 @@ func startCleanupBranch(t *testing.T, wtPath string) {
 
 func runCleanupJSON(t *testing.T, repoDir string, args ...string) worktreeCleanupJSON {
 	t.Helper()
-	root, buf := buildWorktreeCmd(repoDir, "cleanup", append([]string{"--json"}, args...)...)
+	root, buf := buildWorktreeCmd(t, repoDir, "cleanup", append([]string{"--json"}, args...)...)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("cleanup: %v\nout: %s", err, buf.String())
 	}

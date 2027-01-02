@@ -13,7 +13,9 @@ import (
 // buildRefreshCmd wires a cobra root + `refresh` subcommand targeting
 // repoDir. Test-local because the real init() registers against the global
 // rootCmd. NoColor is forced so any buffer assertions stay clean.
-func buildRefreshCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildRefreshCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -77,7 +79,7 @@ func TestRefresh_FastForwardsTrackedBranchesViaUpdateRef(t *testing.T) {
 	up.Commit("d1")
 	up.Checkout("main")
 
-	root, _ := buildRefreshCmd(down.Dir)
+	root, _ := buildRefreshCmd(t, down.Dir)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
@@ -105,7 +107,7 @@ func TestRefresh_CurrentBranchFastForwardsWorkingTree(t *testing.T) {
 	up.Checkout("main")
 	down.Checkout("develop")
 
-	root, _ := buildRefreshCmd(down.Dir)
+	root, _ := buildRefreshCmd(t, down.Dir)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
@@ -131,7 +133,7 @@ func TestRefresh_DivergedBranchIsSkippedNotRewritten(t *testing.T) {
 	up.WriteFile("a.txt", "2\n")
 	up.Commit("m1")
 
-	root, buf := buildRefreshCmd(down.Dir)
+	root, buf := buildRefreshCmd(t, down.Dir)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
@@ -152,7 +154,7 @@ func TestRefresh_ExplicitArgsAndMissingRefsSkipCleanly(t *testing.T) {
 	// be reported as skips without failing the command.
 	down.RunGit("branch", "local-only", "feat/x")
 
-	root, _ := buildRefreshCmd(down.Dir, "local-only", "ghost")
+	root, _ := buildRefreshCmd(t, down.Dir, "local-only", "ghost")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("refresh with unrefreshable targets should not error: %v", err)
 	}
@@ -166,7 +168,7 @@ func TestRefresh_NoTargetsResolvedErrors(t *testing.T) {
 	r.RunGit("checkout", "-b", "scratch")
 	r.RunGit("branch", "-D", "main")
 
-	root, _ := buildRefreshCmd(r.Dir)
+	root, _ := buildRefreshCmd(t, r.Dir)
 	if err := root.Execute(); err == nil {
 		t.Fatal("expected an error when no tracked branches resolve")
 	}

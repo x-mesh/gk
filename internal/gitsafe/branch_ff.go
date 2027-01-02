@@ -54,7 +54,8 @@ type BranchFFResult struct {
 //
 //  1. classify — resolve the branch's current tip (oldSHA) and compare to
 //     newSHA: equal → FFUpToDate; oldSHA is an ancestor of newSHA → proceed;
-//     otherwise → FFBlocked (not fast-forwardable).
+//     otherwise → FFBlocked (not fast-forwardable). When git cannot compare
+//     them, nothing moves (FFError).
 //  2. guard — refuse (FFBlocked) when any worktree has the branch checked out,
 //     rebases it, or bisects from it. `git branch -f` refuses this for free; a
 //     bare `update-ref` would silently desync that worktree's index, or leave a
@@ -65,7 +66,9 @@ type BranchFFResult struct {
 //     git reset. An existing backup is never overwritten (see createBackupRef).
 //  4. move — `update-ref <ref> newSHA oldSHA`, a compare-and-swap that fails
 //     loudly if a concurrent process moved the ref (no silent overwrite, unlike
-//     `git branch -f`). On failure the backup ref is rolled back.
+//     `git branch -f`). MoveBranch then repeats the guard, and undoes the move
+//     when a worktree took the old tip in between (FFBlocked). The backup ref is
+//     rolled back whenever the branch did not move.
 //
 // It never moves a ref that is not a strict fast-forward, so no commit can be
 // orphaned. The returned error is non-nil only for FFError; FFOk / FFUpToDate /
@@ -94,7 +97,13 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 	}
 
 	// oldSHA must be a strict ancestor of newSHA for a fast-forward.
-	if _, _, aerr := runner.Run(ctx, "merge-base", "--is-ancestor", oldSHA, newSHA); aerr != nil {
+	ff, aerr := git.IsAncestor(ctx, runner, oldSHA, newSHA)
+	if aerr != nil {
+		res.Outcome = FFError
+		res.Reason = "compare histories"
+		return res, fmt.Errorf("branch-ff: compare %s with %s: %w", branch, shortSHA(newSHA), aerr)
+	}
+	if !ff {
 		res.Outcome = FFBlocked
 		res.Reason = fmt.Sprintf("%s (%s) is not fast-forwardable to %s — histories diverged or it is ahead",
 			branch, shortSHA(oldSHA), shortSHA(newSHA))
@@ -109,11 +118,7 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 		return res, fmt.Errorf("branch-ff: check the worktrees of %s: %w", branch, werr)
 	}
 	if use != nil {
-		res.Outcome = FFBlocked
-		res.Reason = fmt.Sprintf("%s is %s", branch, use)
-		if use.Op != "" {
-			res.Reason += " — finish or abort it first"
-		}
+		blockInUse(&res, use)
 		return res, nil
 	}
 
@@ -127,11 +132,18 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 
 	// 4. compare-and-swap move; roll the backup ref back if it fails.
 	reason := fmt.Sprintf("gk %s: fast-forward to %s", kind, shortSHA(newSHA))
-	if _, stderr, merr := runner.Run(ctx, "update-ref", "-m", reason, "refs/heads/"+branch, newSHA, oldSHA); merr != nil {
-		_, _, _ = runner.Run(ctx, "update-ref", "-d", backupRef)
+	use, moved, merr := MoveBranch(ctx, runner, reason, branch, newSHA, oldSHA)
+	if !moved {
+		_, _, _ = runner.Run(context.WithoutCancel(ctx), "update-ref", "-d", backupRef)
+	}
+	if merr != nil {
 		res.Outcome = FFError
 		res.Reason = "concurrent update or update-ref failed"
-		return res, fmt.Errorf("branch-ff: update-ref %s: %s: %w", branch, strings.TrimSpace(string(stderr)), merr)
+		return res, fmt.Errorf("branch-ff: %w", merr)
+	}
+	if use != nil {
+		blockInUse(&res, use)
+		return res, nil
 	}
 
 	res.Outcome = FFOk
@@ -143,6 +155,14 @@ func BranchFF(ctx context.Context, runner git.Runner, now func() time.Time, kind
 	// failure never affects the (already completed) advance.
 	_ = pruneBackupRefs(ctx, runner, now, kind, branch, 30*24*time.Hour, 10)
 	return res, nil
+}
+
+func blockInUse(res *BranchFFResult, use *BranchUse) {
+	res.Outcome = FFBlocked
+	res.Reason = fmt.Sprintf("%s is %s", res.Branch, use)
+	if use.Op != "" {
+		res.Reason += " — finish or abort it first"
+	}
 }
 
 // PruneKindBackups bounds the refs/gk/<kind>-backup/<branch>/<unix> family for
@@ -231,6 +251,7 @@ func createBackupRef(ctx context.Context, runner git.Runner, kind, branch, sha s
 type BranchUse struct {
 	Op   string // "rebase" or "bisect" when one is unfinished; "" for a checkout
 	Path string // the worktree
+	Tip  string // for a rebase, the commit that the branch pointed at when it began
 }
 
 func (u BranchUse) String() string {
@@ -241,7 +262,7 @@ func (u BranchUse) String() string {
 }
 
 // FindBranchUse returns the worktree that uses branch, or nil when none does.
-// Ask it before any bare `update-ref` of a local branch. `git worktree list`
+// Ask it before MoveBranch, which every move of a local branch ref goes through. `git worktree list`
 // shows only a checkout: a worktree that is in the middle of a rebase or a
 // bisect is listed as detached, so those are looked up separately.
 func FindBranchUse(ctx context.Context, runner git.Runner, branch string) (*BranchUse, error) {
@@ -285,7 +306,7 @@ func FindBranchUse(ctx context.Context, runner git.Runner, branch string) (*Bran
 	if path == "" {
 		path = mainPath
 	}
-	return &BranchUse{Op: hold.Op, Path: path}, nil
+	return &BranchUse{Op: hold.Op, Path: path, Tip: hold.Tip}, nil
 }
 
 func shortSHA(s string) string {

@@ -54,7 +54,7 @@ func TestWorktreeCleanup_DeleteBranchesFromConfig(t *testing.T) {
 
 func TestWorktreeCleanup_DeleteAndKeepBranchesConflict(t *testing.T) {
 	repo := testutil.NewRepo(t)
-	root, buf := buildWorktreeCmd(repo.Dir, "cleanup", "--delete-branches", "--keep-branches")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "cleanup", "--delete-branches", "--keep-branches")
 	if err := root.Execute(); err == nil {
 		t.Fatalf("want an error for --delete-branches with --keep-branches, got none\nout: %s", buf.String())
 	}

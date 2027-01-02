@@ -81,12 +81,12 @@ func TestRunWorktreeRemove_StaleLockGate(t *testing.T) {
 	repo.RunGit("worktree", "lock", "--reason", "claude agent (pid 999999)", wt)
 
 	// Without --force: refused (stale lock).
-	root, buf := buildWorktreeCmd(repo.Dir, "remove", wt)
+	root, buf := buildWorktreeCmd(t, repo.Dir, "remove", wt)
 	if err := root.Execute(); err == nil {
 		t.Errorf("stale-locked remove without --force should be refused\n%s", buf.String())
 	}
 	// With --force: unlock + remove succeeds.
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "remove", wt, "--force")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "remove", wt, "--force")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("stale-locked remove with --force should succeed: %v\n%s", err, buf2.String())
 	}
@@ -105,7 +105,7 @@ func TestRunWorktreeRemove_LiveLockRequiresForceLocked(t *testing.T) {
 	repo.RunGit("worktree", "lock", "--reason", fmt.Sprintf("claude agent (pid %d)", os.Getpid()), wt)
 
 	// --force is NOT enough for a live lock.
-	root, buf := buildWorktreeCmd(repo.Dir, "remove", wt, "--force")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "remove", wt, "--force")
 	if err := root.Execute(); err == nil {
 		t.Errorf("live-locked remove with only --force should be refused\n%s", buf.String())
 	}
@@ -113,7 +113,7 @@ func TestRunWorktreeRemove_LiveLockRequiresForceLocked(t *testing.T) {
 		t.Errorf("worktree must survive a refused removal: %v", err)
 	}
 	// --force-locked overrides.
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "remove", wt, "--force-locked")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "remove", wt, "--force-locked")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("live-locked remove with --force-locked should succeed: %v\n%s", err, buf2.String())
 	}
@@ -132,7 +132,7 @@ func TestRunWorktreeRemove_LiveLockRelativePath(t *testing.T) {
 	repo.RunGit("worktree", "lock", "--reason", fmt.Sprintf("claude agent agent-x (pid %d start Fri Nov  6 08:38:01 2026)", os.Getpid()), rel)
 	abs := filepath.Join(repo.Dir, rel)
 
-	root, buf := buildWorktreeCmd(repo.Dir, "remove", rel, "--force")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "remove", rel, "--force")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("live-locked remove with only --force should be refused\n%s", buf.String())
@@ -141,7 +141,7 @@ func TestRunWorktreeRemove_LiveLockRelativePath(t *testing.T) {
 		t.Errorf("refusal should come from the lock gate (code worktree-locked), got %q: %v", got, err)
 	}
 
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "remove", rel, "--force-locked")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "remove", rel, "--force-locked")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("live-locked remove by relative path with --force-locked should succeed: %v\n%s", err, buf2.String())
 	}
@@ -154,7 +154,7 @@ func TestRunWorktreeRemove_LiveLockRelativePath(t *testing.T) {
 	byName := filepath.Join(t.TempDir(), "agent-y")
 	repo.RunGit("worktree", "add", byName, "-b", "agent-y")
 	repo.RunGit("worktree", "lock", "--reason", fmt.Sprintf("claude agent agent-y (pid %d)", os.Getpid()), byName)
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "remove", "agent-y", "--force-locked")
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "remove", "agent-y", "--force-locked")
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("live-locked remove by name with --force-locked should succeed: %v\n%s", err, buf3.String())
 	}

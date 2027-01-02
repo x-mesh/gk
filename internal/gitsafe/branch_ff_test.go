@@ -350,3 +350,20 @@ func TestFindBranchUse_NameWithTrailingNoBreakSpace(t *testing.T) {
 		})
 	}
 }
+
+// Only exit code 1 of merge-base means that the branch cannot fast-forward.
+func TestBranchFF_ErrorWhenMergeBaseFails(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.RunGit("branch", "feature")
+	tip := repo.RunGit("rev-parse", "feature")
+	repo.WriteFile("b", "2\n")
+	next := repo.Commit("next")
+	r := failRunner{&git.ExecRunner{Dir: repo.Dir}, func(args []string) bool { return args[0] == "merge-base" }}
+	res, err := BranchFF(context.Background(), r, fixedTime(), "merge", "feature", next)
+	if err == nil || res.Outcome != FFError {
+		t.Errorf("BranchFF = %+v, %v; want FFError", res, err)
+	}
+	if got := repo.RunGit("rev-parse", "refs/heads/feature"); got != tip {
+		t.Errorf("feature tip = %s, want unchanged %s", got, tip)
+	}
+}

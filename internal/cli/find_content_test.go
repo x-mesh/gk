@@ -107,6 +107,11 @@ func TestFindContent_CapKeepsTheNewest(t *testing.T) {
 	}
 }
 
+// findFuture is past the date of any commit in a test repository. git reads
+// "tomorrow" as now, and a year it does not expect, such as 2999-01-01, as the
+// current year, so an ISO time is used.
+const findFuture = "2099-12-31T00:00:00Z"
+
 // --ref, --path, --author and --since narrow the split search as they narrow
 // one walk.
 func TestFindContent_NarrowingMatchesOneWalk(t *testing.T) {
@@ -121,7 +126,7 @@ func TestFindContent_NarrowingMatchesOneWalk(t *testing.T) {
 		{"path", findQuery{query: "needleTerm", path: "hit.txt"}, []string{"--all", "-GneedleTerm", "--", "hit.txt"}},
 		{"path dir", findQuery{query: "needleTerm", path: "dir"}, []string{"--all", "-GneedleTerm", "--", "dir"}},
 		{"author miss", findQuery{query: "needleTerm", author: "nobody-by-this-name"}, []string{"--all", "--author=nobody-by-this-name", "-GneedleTerm"}},
-		{"since tomorrow", findQuery{query: "needleTerm", since: "tomorrow"}, []string{"--all", "--since=tomorrow", "-GneedleTerm"}},
+		{"since", findQuery{query: "needleTerm", since: findFuture}, []string{"--all", "--since=" + findFuture, "-GneedleTerm"}},
 	}
 	for _, c := range cases {
 		want := strings.Fields(repo.RunGit(append([]string{"log", "--format=%H"}, c.args...)...))
@@ -145,18 +150,42 @@ func TestFindContent_UnknownRefIsAnError(t *testing.T) {
 // The comparisons above pass when both sides are whole, so the narrowing is
 // also checked by its count. The commits of a test repository carry the dates
 // that testutil gives them, so --since is checked only to narrow, with a date
-// past any of them. git reads "tomorrow" as now, and a year it does not
-// expect, such as 2999-01-01, as the current year, so an ISO time is used.
+// past any of them.
 func TestFindContent_SinceAndAuthorNarrow(t *testing.T) {
 	repo := contentRepo(t)
 	setFindContentSplit(t, 2, 4, 3)
 	all := len(contentHashes(t, repo, findQuery{query: "needleTerm"}))
-	const future = "2099-12-31T00:00:00Z"
-	if got := contentHashes(t, repo, findQuery{query: "needleTerm", since: future}); len(got) >= all {
-		t.Errorf("--since %s: %d commits of %d, want fewer", future, len(got), all)
+	if got := contentHashes(t, repo, findQuery{query: "needleTerm", since: findFuture}); len(got) >= all {
+		t.Errorf("--since %s: %d commits of %d, want fewer", findFuture, len(got), all)
 	}
 	if got := contentHashes(t, repo, findQuery{query: "needleTerm", author: "nobody-by-this-name"}); len(got) != 0 {
 		t.Errorf("--author of nobody: %d commits, want none", len(got))
+	}
+}
+
+// A date inside the history keeps the commits from that date on, whichever
+// chunk they fall in.
+func TestFindContent_SinceInsideTheHistory(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	for day := 1; day <= 12; day++ {
+		t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("2026-01-%02dT12:00:00Z", day))
+		if day%2 == 0 {
+			repo.WriteFile("hit.txt", fmt.Sprintf("needleTerm=%d\n", day))
+		} else {
+			repo.WriteFile("plain.txt", fmt.Sprintf("line %d\n", day))
+		}
+		repo.Commit(fmt.Sprintf("day %d", day))
+	}
+	const since = "2026-01-06T00:00:00Z"
+	want := strings.Fields(repo.RunGit("log", "--all", "--format=%H", "--since="+since, "-GneedleTerm"))
+	if len(want) != 4 {
+		t.Fatalf("one walk: %d commits, want those of days 6, 8, 10 and 12", len(want))
+	}
+	for _, split := range []struct{ chunkMin, chunkMax, workers int }{{1, 1, 1}, {2, 4, 3}, {32, 512, 8}} {
+		setFindContentSplit(t, split.chunkMin, split.chunkMax, split.workers)
+		if got := contentHashes(t, repo, findQuery{query: "needleTerm", since: since}); !slices.Equal(got, want) {
+			t.Errorf("split %+v: got %d commits %v, want %v", split, len(got), got, want)
+		}
 	}
 }
 

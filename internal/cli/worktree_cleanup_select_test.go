@@ -47,7 +47,7 @@ func TestWorktreeCleanup_KeepsUnstartedBranch(t *testing.T) {
 		t.Skip("integration test skipped in short mode")
 	}
 	repo := testutil.NewRepo(t)
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", filepath.Join(t.TempDir(), "fresh-wt"), "fresh")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", filepath.Join(t.TempDir(), "fresh-wt"), "fresh")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\nout: %s", err, buf.String())
 	}
@@ -161,7 +161,7 @@ func TestWorktreeCleanup_PrunableWithoutParentKeepsGates(t *testing.T) {
 	repo.Commit("unmerged on the volume")
 	repo.Checkout("main")
 	volume := filepath.Join(t.TempDir(), "volume")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", filepath.Join(volume, "vol-wt"), "vol")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", filepath.Join(volume, "vol-wt"), "vol")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, buf.String())
 	}
@@ -255,7 +255,7 @@ func TestWorktreeCleanup_RemovesSubmoduleWorktree(t *testing.T) {
 	repo.RunGit("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "vendor/sub")
 	repo.Commit("add submodule")
 	wtPath := filepath.Join(t.TempDir(), "sub-wt")
-	add, abuf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat/sub-wt")
+	add, abuf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat/sub-wt")
 	if err := add.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, abuf.String())
 	}
@@ -285,7 +285,7 @@ func TestWorktreeCleanup_KeepsSubmoduleWithHiddenChanges(t *testing.T) {
 	repo.Commit("add submodule")
 	repo.RunGit("config", "submodule.vendor/sub.ignore", "all")
 	wtPath := filepath.Join(t.TempDir(), "sub-wt")
-	add, abuf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat/sub-wt")
+	add, abuf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat/sub-wt")
 	if err := add.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, abuf.String())
 	}
@@ -314,7 +314,7 @@ func newMergedSubmoduleWorktree(t *testing.T) (*testutil.Repo, string) {
 	repo.RunGit("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "vendor/sub")
 	repo.Commit("add submodule")
 	wtPath := filepath.Join(t.TempDir(), "sub-wt")
-	add, abuf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat/sub-wt")
+	add, abuf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat/sub-wt")
 	if err := add.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, abuf.String())
 	}
@@ -380,7 +380,7 @@ func TestWorktreeRemove_DeinitSubmodulesKeepsHiddenChanges(t *testing.T) {
 	if err := os.WriteFile(unsaved, []byte("work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rm, buf := buildWorktreeCmd(repo.Dir, "remove", "--deinit-submodules", wtPath)
+	rm, buf := buildWorktreeCmd(t, repo.Dir, "remove", "--deinit-submodules", wtPath)
 	err := rm.Execute()
 	var he *hintError
 	if !errors.As(err, &he) || he.code != "worktree-submodule-clean-required" {
@@ -425,7 +425,7 @@ func TestWorktreeCleanup_InteractiveRejectsConflicts(t *testing.T) {
 		{[]string{"-i"}, "-i needs an interactive terminal"},
 	}
 	for _, tc := range cases {
-		root, buf := buildWorktreeCmd(repo.Dir, "cleanup", tc.args...)
+		root, buf := buildWorktreeCmd(t, repo.Dir, "cleanup", tc.args...)
 		err := root.Execute()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("cleanup %v: err = %v, want %q\nout: %s", tc.args, err, tc.want, buf.String())
@@ -540,7 +540,7 @@ func TestLoadCleanupRowInfo(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "ahead-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "ahead")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "ahead")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, buf.String())
 	}

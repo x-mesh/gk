@@ -114,7 +114,7 @@ func TestSwitch_MissOffersCreateHint(t *testing.T) {
 	repo.WriteFile("a.txt", "a")
 	repo.Commit("a")
 
-	root, _ := buildSwitchCmd(repo.Dir, "feat/brand-new")
+	root, _ := buildSwitchCmd(t, repo.Dir, "feat/brand-new")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error switching to a non-existent branch")
@@ -139,7 +139,7 @@ func TestSwitch_MissOffersTrackHint(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	repo.AddRemote("origin", up.Dir) // deliberately NOT fetched
 
-	root, _ := buildSwitchCmd(repo.Dir, "feat/on-remote")
+	root, _ := buildSwitchCmd(t, repo.Dir, "feat/on-remote")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error switching to an unfetched remote branch")
@@ -151,7 +151,9 @@ func TestSwitch_MissOffersTrackHint(t *testing.T) {
 
 // buildSwitchCmd wires a minimal root with the switch subcommand for tests.
 // It sets --no-color and forces --repo so tests don't depend on package globals.
-func buildSwitchCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildSwitchCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -198,7 +200,7 @@ func TestSwitch_WorktreeConflictNamesBranchAndDirectoryAndCompletesMove(t *testi
 		t.Fatalf("worktree add: %s: %v", stderr, err)
 	}
 
-	root, _ := buildSwitchCmd(repo.Dir, "develop")
+	root, _ := buildSwitchCmd(t, repo.Dir, "develop")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected worktree conflict")
@@ -249,7 +251,7 @@ func TestSwitch_TakeDetachesCleanWorktreeAndSwitchesHere(t *testing.T) {
 		t.Fatalf("worktree add: %s: %v", stderr, err)
 	}
 
-	root, buf := buildSwitchCmd(repo.Dir, "develop", "--take")
+	root, buf := buildSwitchCmd(t, repo.Dir, "develop", "--take")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("switch --take: %v\n%s", err, buf)
 	}
@@ -286,7 +288,7 @@ func TestSwitch_TakeRefusesDirtyWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, _ := buildSwitchCmd(repo.Dir, "develop", "--take")
+	root, _ := buildSwitchCmd(t, repo.Dir, "develop", "--take")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "has uncommitted changes") {
 		t.Fatalf("--take on a dirty worktree must fail with the conflict error, got %v", err)
@@ -314,7 +316,7 @@ func TestSwitch_TakeRefusesLockedWorktree(t *testing.T) {
 		t.Fatalf("worktree lock: %s: %v", stderr, err)
 	}
 
-	root, _ := buildSwitchCmd(repo.Dir, "develop", "--take")
+	root, _ := buildSwitchCmd(t, repo.Dir, "develop", "--take")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "currently checks it out") {
 		t.Fatalf("--take on a locked worktree must fail with the conflict error, got %v", err)
@@ -331,7 +333,7 @@ func TestSwitch_TakeRejectsConflictingFlags(t *testing.T) {
 		{"x", "--take", "--detach"},
 		{"--take"},
 	} {
-		root, _ := buildSwitchCmd(repo.Dir, args...)
+		root, _ := buildSwitchCmd(t, repo.Dir, args...)
 		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--take") {
 			t.Errorf("args %v: want a --take usage error, got %v", args, err)
 		}
@@ -357,7 +359,7 @@ func TestSwitch_DirtyWorktreeConflictExplainsHowToReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, _ := buildSwitchCmd(repo.Dir, "develop")
+	root, _ := buildSwitchCmd(t, repo.Dir, "develop")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected worktree conflict")
@@ -392,7 +394,7 @@ func TestSwitch_StaleWorktreeRegistrationOffersPruneAndRetry(t *testing.T) {
 		t.Fatalf("remove worktree directory fixture: %v", err)
 	}
 
-	root, _ := buildSwitchCmd(repo.Dir, "develop")
+	root, _ := buildSwitchCmd(t, repo.Dir, "develop")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected stale worktree conflict")
@@ -430,7 +432,7 @@ func TestSwitch_LockedWorktreeDoesNotOfferRemoval(t *testing.T) {
 		t.Fatalf("worktree lock: %s: %v", stderr, err)
 	}
 
-	root, _ := buildSwitchCmd(repo.Dir, "develop")
+	root, _ := buildSwitchCmd(t, repo.Dir, "develop")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected locked worktree conflict")
@@ -542,7 +544,7 @@ func TestSwitch_FetchThenDirectRemoteBranch(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	repo.AddRemote("origin", upstream.Dir)
 
-	root, buf := buildSwitchCmd(repo.Dir, "--fetch", "feature/new")
+	root, buf := buildSwitchCmd(t, repo.Dir, "--fetch", "feature/new")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("switch --fetch feature/new failed: %v\nout: %s", err, buf.String())
 	}
@@ -573,7 +575,7 @@ func TestSwitch_DirectByName(t *testing.T) {
 	repo.Commit("x")
 	repo.Checkout("main")
 
-	root, buf := buildSwitchCmd(repo.Dir, "feature-x")
+	root, buf := buildSwitchCmd(t, repo.Dir, "feature-x")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("switch failed: %v\nout: %s", err, buf.String())
 	}
@@ -599,7 +601,7 @@ func TestSwitch_CreateNew(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 
-	root, buf := buildSwitchCmd(repo.Dir, "-c", "feat/fresh")
+	root, buf := buildSwitchCmd(t, repo.Dir, "-c", "feat/fresh")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("switch -c failed: %v\nout: %s", err, buf.String())
 	}
@@ -622,7 +624,7 @@ func TestSwitch_CreateWithoutName(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 
-	root, _ := buildSwitchCmd(repo.Dir, "-c")
+	root, _ := buildSwitchCmd(t, repo.Dir, "-c")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "requires a branch name") {
 		t.Errorf("expected 'requires a branch name' error, got %v", err)
@@ -635,7 +637,7 @@ func TestSwitch_UnknownBranch(t *testing.T) {
 		t.Skip("integration test skipped in short mode")
 	}
 	repo := testutil.NewRepo(t)
-	root, _ := buildSwitchCmd(repo.Dir, "does-not-exist")
+	root, _ := buildSwitchCmd(t, repo.Dir, "does-not-exist")
 	if err := root.Execute(); err == nil {
 		t.Fatal("expected error on unknown branch")
 	}
@@ -650,7 +652,7 @@ func TestSwitch_MainFallsBackToLocal(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	repo.CreateBranch("feature-x")
 
-	root, buf := buildSwitchCmd(repo.Dir, "--main")
+	root, buf := buildSwitchCmd(t, repo.Dir, "--main")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("switch --main failed: %v\nout: %s", err, buf.String())
 	}
@@ -672,7 +674,7 @@ func TestSwitch_DevelopFindsDevBranch(t *testing.T) {
 	repo.CreateBranch("dev")
 	repo.Checkout("main")
 
-	root, buf := buildSwitchCmd(repo.Dir, "--develop")
+	root, buf := buildSwitchCmd(t, repo.Dir, "--develop")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("switch --develop failed: %v\nout: %s", err, buf.String())
 	}
@@ -691,7 +693,7 @@ func TestSwitch_MainDevelopMutex(t *testing.T) {
 		t.Skip("integration test skipped in short mode")
 	}
 	repo := testutil.NewRepo(t)
-	root, _ := buildSwitchCmd(repo.Dir, "--main", "--develop")
+	root, _ := buildSwitchCmd(t, repo.Dir, "--main", "--develop")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 		t.Errorf("expected mutually-exclusive error, got %v", err)
@@ -704,7 +706,7 @@ func TestSwitch_DevelopMissingErrors(t *testing.T) {
 		t.Skip("integration test skipped in short mode")
 	}
 	repo := testutil.NewRepo(t)
-	root, _ := buildSwitchCmd(repo.Dir, "--develop")
+	root, _ := buildSwitchCmd(t, repo.Dir, "--develop")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "develop/dev") {
 		t.Errorf("expected 'no develop/dev' error, got %v", err)

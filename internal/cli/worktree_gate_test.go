@@ -147,7 +147,7 @@ func setupGateWorktree(t *testing.T) (repo *testutil.Repo, wtPath string, childC
 	isolateTempDir(t) // a failed gate keeps its patch on purpose
 	repo = testutil.NewRepo(t)
 	wtPath = filepath.Join(t.TempDir(), "feat-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat-x")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat-x")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add: %v\n%s", err, buf.String())
 	}
@@ -184,7 +184,7 @@ func TestWorktreeFinish_BeforeGateBlocks(t *testing.T) {
 	gateBinAvailable(t)
 	_, wtPath, calls := setupGateWorktree(t)
 
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--gate", "false {patch}")
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--gate", "false {patch}")
 	err := fin.Execute()
 	if err == nil {
 		t.Fatalf("expected blocked error, got nil\n%s", buf.String())
@@ -204,7 +204,7 @@ func TestWorktreeFinish_BeforeGatePassesThenMerges(t *testing.T) {
 	gateBinAvailable(t)
 	_, wtPath, calls := setupGateWorktree(t)
 
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--gate", "true {patch}")
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--gate", "true {patch}")
 	if err := fin.Execute(); err != nil {
 		t.Fatalf("finish: %v\n%s", err, buf.String())
 	}
@@ -227,7 +227,7 @@ func TestWorktreeFinish_AfterGatePauses(t *testing.T) {
 	gateBinAvailable(t)
 	_, wtPath, calls := setupGateWorktree(t)
 
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--cleanup",
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--cleanup",
 		"--gate", "false {patch}", "--gate-phase", "after")
 	err := fin.Execute()
 	// Paused finish exits 3 via ExitError.
@@ -268,7 +268,7 @@ func TestWorktreeFinish_DirtyBlocks(t *testing.T) {
 	if werr := os.WriteFile(filepath.Join(wtPath, "dirty.txt"), []byte("wip\n"), 0o644); werr != nil {
 		t.Fatal(werr)
 	}
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--gate", "true {patch}")
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--gate", "true {patch}")
 	err := fin.Execute()
 	if err == nil || stateFrom(err) != envStateBlocked {
 		t.Fatalf("expected blocked for dirty tree, got %v\n%s", err, buf.String())
@@ -288,7 +288,7 @@ func TestWorktreeFinish_ResumeAcceptGuardsUnmerged(t *testing.T) {
 	// A --resume-accept --cleanup on a branch that was never merged must NOT
 	// delete the worktree/branch — it blocks instead (data-loss guard).
 	_, wtPath, _ := setupGateWorktree(t)
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--to", "main", "--resume-accept", "--cleanup")
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--to", "main", "--resume-accept", "--cleanup")
 	err := fin.Execute()
 	if err == nil || stateFrom(err) != envStateBlocked {
 		t.Fatalf("expected blocked (unmerged), got %v\n%s", err, buf.String())
@@ -303,7 +303,7 @@ func TestWorktreeFinish_PushWithAfterGateRejected(t *testing.T) {
 		t.Skip("integration test skipped in short mode")
 	}
 	_, wtPath, _ := setupGateWorktree(t)
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--push",
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--push",
 		"--gate", "true {patch}", "--gate-phase", "both")
 	err := fin.Execute()
 	if err == nil || !strings.Contains(err.Error(), "--push") {
@@ -318,7 +318,7 @@ func TestWorktreeFinish_StateFileWritten(t *testing.T) {
 	gateBinAvailable(t)
 	repo, wtPath, _ := setupGateWorktree(t)
 
-	fin, buf := buildWorktreeCmd(wtPath, "finish", "--json", "--gate", "true {patch}")
+	fin, buf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--gate", "true {patch}")
 	if err := fin.Execute(); err != nil {
 		t.Fatalf("finish: %v\n%s", err, buf.String())
 	}

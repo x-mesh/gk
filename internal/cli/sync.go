@@ -318,8 +318,13 @@ func runSyncCore(cmd *cobra.Command) error {
 
 	// Self-FF (always-on): if origin/<self> is strictly ahead of local self,
 	// fast-forward first. Catches the multi-machine push case without
-	// requiring a separate command. Diverged refs are skipped silently.
-	selfFFPre, selfFFPost := tryAdvanceSelfFF(ctx, runner)
+	// requiring a separate command. Diverged refs are skipped silently. A
+	// failure stops the sync: going on would rebase self without the commits
+	// on origin/<self> and report success.
+	selfFFPre, selfFFPost, err := tryAdvanceSelfFF(ctx, runner)
+	if err != nil {
+		return fmt.Errorf("%s not updated: %w", currentBranch, err)
+	}
 
 	// preHEAD is captured AFTER self-FF so the integration count
 	// (`rev-list --count preHEAD..postHEAD`) reflects only what the
@@ -381,19 +386,13 @@ func fastForwardLocalBase(ctx context.Context, runner git.Runner, base, remote s
 		return pre, pre, nil, nil
 	}
 	// Only ff if local base is strictly an ancestor of remote.
-	if _, _, err := runner.Run(ctx, "merge-base", "--is-ancestor", "refs/heads/"+base, upstream); err != nil {
-		return pre, pre, nil, nil
+	ff, err := git.IsAncestor(ctx, runner, "refs/heads/"+base, upstream)
+	if err != nil || !ff {
+		return pre, pre, nil, err
 	}
-	use, err := gitsafe.FindBranchUse(ctx, runner, base)
+	use, err := moveUnusedBranch(ctx, runner, "gk sync", base, upstream)
 	if err != nil || use != nil {
 		return pre, pre, use, err
-	}
-	fullSHA, _, rerr := runner.Run(ctx, "rev-parse", upstream)
-	if rerr != nil {
-		return pre, pre, nil, rerr
-	}
-	if _, _, uerr := runner.Run(ctx, "update-ref", "refs/heads/"+base, strings.TrimSpace(string(fullSHA))); uerr != nil {
-		return pre, pre, nil, uerr
 	}
 	post := resolveShortSHA(ctx, runner, "refs/heads/"+base)
 	return pre, post, nil, nil
@@ -455,25 +454,30 @@ func buildStaleBaseHint(ctx context.Context, runner git.Runner, base, remote str
 
 // tryAdvanceSelfFF fast-forwards the current branch to origin/<self> when
 // (a) the upstream ref exists and (b) HEAD is strictly an ancestor.
-// Returns the (pre, post) short SHAs when an FF actually moved HEAD.
-// On any failure or skip, returns empty strings.
-func tryAdvanceSelfFF(ctx context.Context, runner git.Runner) (string, string) {
+// Returns the (pre, post) short SHAs when an FF actually moved HEAD, and
+// empty strings when there is nothing to do or the two have diverged.
+func tryAdvanceSelfFF(ctx context.Context, runner git.Runner) (string, string, error) {
 	upstream := currentUpstreamRef(ctx, runner)
 	if upstream == "" || !git.RefExists(ctx, runner, upstream) {
-		return "", ""
+		return "", "", nil
 	}
 	if equalRefs(ctx, runner, "HEAD", upstream) {
-		return "", ""
+		return "", "", nil
 	}
-	if _, _, err := runner.Run(ctx, "merge-base", "--is-ancestor", "HEAD", upstream); err != nil {
-		return "", ""
+	name := strings.TrimPrefix(strings.TrimPrefix(upstream, "refs/remotes/"), "refs/heads/")
+	ff, err := git.IsAncestor(ctx, runner, "HEAD", upstream)
+	if err != nil {
+		return "", "", fmt.Errorf("compare it with %s: %w", name, err)
+	}
+	if !ff {
+		return "", "", nil
 	}
 	pre := resolveShortSHA(ctx, runner, "HEAD")
 	if _, _, err := runner.Run(ctx, "merge", "--ff-only", upstream); err != nil {
-		return "", ""
+		return "", "", fmt.Errorf("fast-forward to %s: %w", name, err)
 	}
 	post := resolveShortSHA(ctx, runner, "HEAD")
-	return pre, post
+	return pre, post, nil
 }
 
 // renderSyncSummary prints the post-integration block.
@@ -760,7 +764,11 @@ func syncOne(ctx context.Context, r git.Runner, branch, upstream string, isCurre
 	if equalRefs(ctx, r, branch, upstream) {
 		return syncReport{Branch: branch, Status: "up-to-date", Upstream: upstream, From: before, To: before}, nil
 	}
-	if _, _, err := r.Run(ctx, "merge-base", "--is-ancestor", branch, upstream); err != nil {
+	ff, err := git.IsAncestor(ctx, r, branch, upstream)
+	if err != nil {
+		return syncReport{}, fmt.Errorf("compare %s with %s: %w", branch, upstream, err)
+	}
+	if !ff {
 		return syncReport{}, &DivergedError{Code: 4, Branch: branch}
 	}
 	if isCurrent {

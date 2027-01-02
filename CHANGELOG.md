@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The `gk dash` screen keeps the PRs when only their query fails, and the issues when only theirs fails. It shows the error and the time of the last good read above the rows, and reads again at the plain interval. Before, the rows vanished, and with the live checks on, the next read was a minute later.
+- Rows that the `gk dash` screen kept from the last run, because the first read failed for the PRs or the issues, follow the live checks and have the conflict forecast. The saved result of an older gk is not used, so the first start after the update opens with `loading…`.
 
 ## [0.173.6] - 2027-01-02
 

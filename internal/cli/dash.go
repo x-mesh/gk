@@ -167,12 +167,12 @@ func runDash(cmd *cobra.Command, args []string) error {
 	if screen {
 		return runDashTUI(ctx, env, dashScreenOpts{interval: interval, intervalSet: cmd.Flags().Changed("interval"), probe: probe, watch: boolFlag(cmd, "watch")})
 	}
-	snap, err := collectDash(ctx, env)
+	snap, in, err := collectDashRead(ctx, env, nil)
 	if err != nil {
 		return err
 	}
 	cache := openDashCache(ctx, env)
-	cache.store(cache.encode(snap))
+	cache.store(cache.encode(snap, in.Res))
 	if JSONOut() {
 		return emitAgentResult(cmd.OutOrStdout(), snap)
 	}

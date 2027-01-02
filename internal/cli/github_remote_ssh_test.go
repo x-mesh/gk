@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ func TestSplitShellWords(t *testing.T) {
 	t.Setenv("CFG", "/c d")
 	t.Setenv("SPACED", "-F x")
 	t.Setenv("GLOB", "*")
+	t.Setenv("EMPTY", "")
 	for in, want := range map[string][]string{
 		`ssh -F /a/b`:              {"ssh", "-F", "/a/b"},
 		"  ssh\t-F  x ":            {"ssh", "-F", "x"},
@@ -30,6 +32,9 @@ func TestSplitShellWords(t *testing.T) {
 		`ssh -F ~/x '~/y' a~/z`:    {"ssh", "-F", "/home/me/x", "~/y", "a~/z"},
 		`ssh -F $HOME/x '$HOME'`:   {"ssh", "-F", "/home/me/x", "$HOME"},
 		`ssh -F "${CFG}/x" ''`:     {"ssh", "-F", "/c d/x", ""},
+		`ssh $EMPTY -F ${EMPTY} x`: {"ssh", "-F", "x"},
+		`$EMPTY ssh -F"$EMPTY" x`:  {"ssh", "-F", "x"},
+		`ssh "$EMPTY" x$EMPTY`:     {"ssh", "", "x"},
 		``:                         nil,
 	} {
 		if got, ok := splitShellWords(in); !ok || !slices.Equal(got, want) {
@@ -53,10 +58,9 @@ func TestSSHHostOptions(t *testing.T) {
 		"ssh -F a -F b":               "-F a -F b",
 		"ssh -i -F a":                 "", // -F is the key file
 		"ssh -o HostName=h -4 -oPort=2 -l me -P tag -J jump": "-o HostName=h -o Port=2 -l me -P tag",
-		"ssh host -F a":       "",
-		"LANG=C X=1 ssh -F a": "-F a",
-		"ssh -F":              "",
-		"ssh -F none":         "-F none",
+		"ssh host -F a": "",
+		"ssh -F":        "",
+		"ssh -F none":   "-F none",
 	} {
 		if got := strings.Join(sshHostOptions(strings.Fields(in)), " "); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
@@ -86,6 +90,14 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 	if err := os.WriteFile(user, []byte("Match originalhost gk-test-alias user me\n  HostName github.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// ssh runs the command of a Match block in its own directory, with its own
+	// variables.
+	top, role := filepath.Join(dir, "top"), filepath.Join(dir, "role")
+	for path, command := range map[string]string{top: "test -f rel", role: "test x$GK_TEST_ROLE = xwork"} {
+		if err := os.WriteFile(path, []byte("Match originalhost gk-test-alias exec \""+command+"\"\n  HostName github.com\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sub := filepath.Join(r.Dir, "sub")
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
@@ -106,6 +118,11 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 		{"another host name", "ssh -o HostName=gitlab.com -F '" + hub + "'", "", "gitlab.com in the SSH config"},
 		{"a file for a user", unset, "ssh -F '" + user + "' -o User=me", ""},
 		{"a file for another user", unset, "ssh -F '" + user + "'", `"gk-test-alias" is not github.com`},
+		{"a file that depends on the directory", unset, "ssh -F '" + top + "'", ""},
+		{"a file that depends on a variable", unset, "GK_TEST_ROLE=work ssh -F '" + role + "'", ""},
+		{"a file without its variable", unset, "ssh -F '" + role + "'", `"gk-test-alias" is not github.com`},
+		{"a variable from another one", "A=work GK_TEST_ROLE=$A ssh -F '" + role + "'", "", ""},
+		{"an empty variable before the file", "ssh $GK_TEST_NOT_SET -F '" + hub + "'", "", ""},
 		{"a bad option", "ssh -o NoSuchOption=1", "", "nosuchoption"},
 		// git gives these to a shell, and so does gk.
 		{"two commands", unset, "true; ssh -F '" + hub + "'", ""},
@@ -200,5 +217,26 @@ func TestSSHCommandThatHangs(t *testing.T) {
 	}
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("took %s", took)
+	}
+}
+
+// A command that gk stops does not go on in the background.
+func TestSSHCommandThatHangsLeavesNoChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no process groups")
+	}
+	defer func(d time.Duration) { sshConfigTimeout = d }(sshConfigTimeout)
+	sshConfigTimeout = 200 * time.Millisecond
+	r := testutil.NewRepo(t)
+	dir := t.TempDir()
+	started, finished := filepath.Join(dir, "started"), filepath.Join(dir, "finished")
+	t.Setenv("GIT_SSH_COMMAND", "(: >'"+started+"'; sleep 1; : >'"+finished+"'); ssh")
+	_ = checkGitHubRemote(context.Background(), &git.ExecRunner{Dir: r.Dir}, "git@gk-test-alias:o/r.git", "gk-test-alias")
+	if _, err := os.Stat(started); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(finished); err == nil {
+		t.Error("the child of the command was still running")
 	}
 }

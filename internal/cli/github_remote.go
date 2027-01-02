@@ -110,7 +110,7 @@ func sshHostName(ctx context.Context, runner git.Runner, dest sshDestination) (s
 	}
 	// A child that keeps the pipes open must not hold the command.
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := processGroupOutput(cmd, cancel)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("%s: %w", source, ctx.Err())
@@ -142,37 +142,47 @@ func gitSSHCommand(ctx context.Context, runner git.Runner, args []string) (cmd *
 	command, ok := os.LookupEnv(source)
 	if !ok {
 		source = "core.sshCommand"
-		out, _, err := runner.Run(ctx, "config", "--get", source)
-		if err != nil {
-			return exec.CommandContext(ctx, "ssh", args...), "ssh -G", nil // not set
-		}
+		// Without a value, the command is empty and has no options.
+		out, _, _ := runner.Run(ctx, "config", "--get", source)
 		command = strings.TrimSpace(string(out))
 	}
 	// git runs ssh in the top directory of the worktree.
 	top, _, topErr := runner.Run(ctx, "rev-parse", "--show-toplevel")
-	dir := strings.TrimRight(string(top), "\r\n")
+	dir := ""
+	if topErr == nil {
+		dir = strings.TrimRight(string(top), "\r\n")
+	}
 	words, plain := splitShellWords(command)
-	if !plain {
-		if topErr != nil {
-			dir = ""
-		}
+	env, words := cutAssignments(words)
+	// A value can use the variable before it, as in A=x B=$A.
+	if !plain || (len(env) > 1 && strings.Contains(command, "$")) {
 		cmd = exec.CommandContext(ctx, "sh", append([]string{"-c", command + ` "$@"`, command}, args...)...)
 		cmd.Dir = dir
 		return cmd, source, nil
 	}
 	options := sshHostOptions(words)
 	for i := 0; i < len(options); i += 2 {
-		file := options[i+1]
-		if options[i] != "-F" || file == "none" || filepath.IsAbs(file) {
-			continue
-		}
-		if topErr != nil {
+		if file := options[i+1]; topErr != nil && options[i] == "-F" && file != "none" && !filepath.IsAbs(file) {
 			return nil, source, fmt.Errorf("%s has the relative file %q, and there is no worktree to read it from", source, file)
 		}
-		options[i+1] = filepath.Join(dir, file)
 	}
-	return exec.CommandContext(ctx, "ssh", append(options, args...)...), "ssh -G", nil
+	cmd = exec.CommandContext(ctx, "ssh", append(options, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	return cmd, "ssh -G", nil
 }
+
+// cutAssignments splits off the variables that a command sets before the
+// program, as in LANG=C ssh.
+func cutAssignments(words []string) (env, command []string) {
+	n := 0
+	for n < len(words) && shellAssignment.MatchString(words[n]) {
+		n++
+	}
+	return words[:n], words[n:]
+}
+
+var shellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 const (
 	// sshArgOptions are the options of ssh that take an argument.
@@ -186,10 +196,6 @@ const (
 // sshHostOptions returns the options of an ssh command that can change the
 // host name, each as two words: the option and its argument.
 func sshHostOptions(words []string) (options []string) {
-	// Variables can be set before the program.
-	for len(words) > 0 && strings.Contains(words[0], "=") {
-		words = words[1:]
-	}
 	for i := 1; i < len(words); i++ {
 		w := words[i]
 		if len(w) < 2 || w[0] != '-' || w == "--" {
@@ -253,7 +259,8 @@ func splitShellWords(s string) (words []string, ok bool) {
 			}
 			b.WriteString(value)
 			i += len(m[0]) - 1
-			inWord = true
+			// Without quotes, an empty value makes no word.
+			inWord = inWord || value != ""
 		case quote == '"':
 			if c == quote {
 				quote = 0

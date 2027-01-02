@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -18,10 +20,15 @@ import (
 
 // rebaseTodoEnv carries the pre-built todo path into the hidden editor
 // command: gk runs `git rebase -i` with GIT_SEQUENCE_EDITOR pointing back at
-// itself, and the child invocation just copies this file over git's todo.
+// itself, and the child invocation copies this file over git's todo and copies
+// the reword messages into git's rebase state directory.
 // All judgment (validation, transformation) happened in the parent before
 // git ever started.
 const rebaseTodoEnv = "GK_REBASE_TODO_FILE"
+
+// rebaseRewordPrefix names the message files that buildRebaseTodo writes and
+// rewriteRebaseTodo copies.
+const rebaseRewordPrefix = "reword-"
 
 // rebaseResultJSON is the agent contract for `gk rebase --plan`.
 // Fields are append-only.
@@ -87,7 +94,11 @@ contract applies (gk resolve --ai, gk continue / gk abort).`,
 	rootCmd.AddCommand(editor)
 }
 
-// rewriteRebaseTodo replaces git's generated todo with the validated one.
+// rewriteRebaseTodo replaces git's generated todo with the validated one. It
+// copies the reword messages next to git's todo: a paused rebase still needs
+// them after the parent gk process exits, and git deletes that directory when
+// the rebase finishes or aborts. The todo asks git for their path when it runs,
+// so a paused rebase survives a move of the repository.
 func rewriteRebaseTodo(todoPath, preparedPath string) error {
 	if preparedPath == "" {
 		return fmt.Errorf("rebase-todo-editor: %s is not set — this command is internal to `gk rebase --plan`", rebaseTodoEnv)
@@ -95,6 +106,27 @@ func rewriteRebaseTodo(todoPath, preparedPath string) error {
 	content, err := os.ReadFile(preparedPath)
 	if err != nil {
 		return fmt.Errorf("rebase-todo-editor: read prepared todo: %w", err)
+	}
+	stateDir := filepath.Dir(todoPath)
+	entries, err := os.ReadDir(filepath.Dir(preparedPath))
+	if err != nil {
+		return fmt.Errorf("rebase-todo-editor: list reword messages: %w", err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), rebaseRewordPrefix) {
+			continue
+		}
+		src := filepath.Join(filepath.Dir(preparedPath), entry.Name())
+		message, err := os.ReadFile(src)
+		if err != nil {
+			return fmt.Errorf("rebase-todo-editor: read reword message: %w", err)
+		}
+		dst := filepath.Join(stateDir, entry.Name())
+		if err := os.WriteFile(dst, message, 0o600); err != nil {
+			return fmt.Errorf("rebase-todo-editor: write reword message: %w", err)
+		}
+		messagePath := fmt.Sprintf(`"$(git rev-parse --git-path %s/%s)"`, filepath.Base(stateDir), entry.Name())
+		content = bytes.ReplaceAll(content, []byte(shellQuote(src)), []byte(messagePath))
 	}
 	if err := os.WriteFile(todoPath, content, 0o644); err != nil {
 		return fmt.Errorf("rebase-todo-editor: write todo: %w", err)
@@ -183,6 +215,7 @@ func runRebasePlan(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("rebase: temp dir: %w", err)
 	}
+	defer func() { _ = os.RemoveAll(msgDir) }()
 	todo, _, err := buildRebaseTodo(validated, msgDir)
 	if err != nil {
 		return err
@@ -197,7 +230,6 @@ func runRebasePlan(cmd *cobra.Command, args []string) error {
 		if JSONOut() {
 			return emitAgentResult(cmd.OutOrStdout(), rebaseResultJSON{Schema: 1, Result: "dry-run", Onto: onto, Pre: preHEAD, Todo: todo})
 		}
-		_ = os.RemoveAll(msgDir)
 		return nil
 	}
 
@@ -239,7 +271,6 @@ func runRebasePlan(cmd *cobra.Command, args []string) error {
 		return WithHint(fmt.Errorf("rebase: %w", rebaseErr), hint)
 	}
 
-	_ = os.RemoveAll(msgDir)
 	fmt.Fprintf(cmd.ErrOrStderr(), "%s rebase complete: %s → %s",
 		cellGreenBold("✓"), shortSHA(preHEAD), shortSHA(postHEAD))
 	if backupRef != "" {

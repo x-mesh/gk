@@ -144,6 +144,7 @@ func gateBinAvailable(t *testing.T) {
 // pointer to the recorded child invocations.
 func setupGateWorktree(t *testing.T) (repo *testutil.Repo, wtPath string, childCalls *[][]string) {
 	t.Helper()
+	isolateTempDir(t) // a failed gate keeps its patch on purpose
 	repo = testutil.NewRepo(t)
 	wtPath = filepath.Join(t.TempDir(), "feat-wt")
 	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat-x")

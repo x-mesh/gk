@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gk rebase --plan` removes its `gk-rebase-*` temporary directory in every case. Before, it left the directory in the temporary directory of the system after a `--dry-run` with `--json`, a conflict, or an error.
 - `gk sync` stops with the git error when it cannot catch up with `origin/<self>`, because git cannot compare the two or because an untracked file is in the way. Before, it skipped that step without a message, integrated the base without the commits on `origin/<self>`, and reported success. A branch that has diverged from `origin/<self>` is still skipped.
 
 ## [0.173.5] - 2027-01-02

@@ -178,6 +178,10 @@ func TestNoVerifyCanSetSkipPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find commit: %v", err)
 	}
+	// cobra adds the inherited flags to a command when it parses its flags.
+	if err := found.ParseFlags(nil); err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
 	t.Cleanup(func() { _ = found.Flags().Set("skip-privacy", "false") })
 
 	if err := found.Flags().Set("skip-privacy", "true"); err != nil {

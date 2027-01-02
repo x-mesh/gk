@@ -121,8 +121,11 @@ func TestStressLateCheckout(t *testing.T) {
 	if !stressOn("checkout") {
 		repo.RunGit("worktree", "add", wt, "feature")
 	}
+	taken := false
 	r := hookRunner{&git.ExecRunner{Dir: repo.Dir}, func(args []string) error {
-		if stressOn("checkout") && isMove(args) {
+		// BranchFF moves the branch a second time to undo the first move.
+		if stressOn("checkout") && isMove(args) && !taken {
+			taken = true
 			repo.RunGit("worktree", "add", wt, "feature")
 		}
 		return nil

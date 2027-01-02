@@ -385,16 +385,9 @@ func fastForwardLocalBase(ctx context.Context, runner git.Runner, base, remote s
 	if err != nil || !ff {
 		return pre, pre, nil, err
 	}
-	use, err := gitsafe.FindBranchUse(ctx, runner, base)
+	use, err := moveUnusedBranch(ctx, runner, "gk sync", base, upstream)
 	if err != nil || use != nil {
 		return pre, pre, use, err
-	}
-	fullSHA, _, rerr := runner.Run(ctx, "rev-parse", upstream)
-	if rerr != nil {
-		return pre, pre, nil, rerr
-	}
-	if _, _, uerr := runner.Run(ctx, "update-ref", "refs/heads/"+base, strings.TrimSpace(string(fullSHA))); uerr != nil {
-		return pre, pre, nil, uerr
 	}
 	post := resolveShortSHA(ctx, runner, "refs/heads/"+base)
 	return pre, post, nil, nil

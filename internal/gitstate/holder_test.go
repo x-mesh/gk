@@ -56,6 +56,7 @@ func TestFindBranchHold(t *testing.T) {
 			if tc.main {
 				at = repo
 			}
+			tip := repo.RunGit("rev-parse", tc.branch)
 			for _, args := range tc.args {
 				out, err := at.TryGit(args...)
 				// Every rebase in the cases has to stop on a conflict, and every
@@ -88,6 +89,9 @@ func TestFindBranchHold(t *testing.T) {
 			}
 			if got.Op != tc.wantOp {
 				t.Errorf("Op = %q, want %q", got.Op, tc.wantOp)
+			}
+			if tc.wantOp == "rebase" && got.Tip != tip {
+				t.Errorf("Tip = %q, want %q", got.Tip, tip)
 			}
 			if tc.main != (got.Worktree == "") {
 				t.Errorf("Worktree = %q, main = %v", got.Worktree, tc.main)

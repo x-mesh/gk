@@ -241,7 +241,7 @@ func buildRebaseTodo(plan rebasePlanValidated, msgDir string) (string, []string,
 		case "pick", "squash", "fixup", "drop":
 			fmt.Fprintf(&b, "%s %s\n", e.Action, e.Commit)
 		case "reword":
-			path := filepath.Join(msgDir, fmt.Sprintf("reword-%02d-%s.txt", i, shortSHA(e.Commit)))
+			path := filepath.Join(msgDir, fmt.Sprintf("%s%02d-%s.txt", rebaseRewordPrefix, i, shortSHA(e.Commit)))
 			if err := os.WriteFile(path, []byte(strings.TrimSpace(e.Message)+"\n"), 0o600); err != nil {
 				return "", nil, fmt.Errorf("rebase: write reword message: %w", err)
 			}

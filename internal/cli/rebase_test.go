@@ -84,6 +84,15 @@ func setRebaseTestEnv(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
 }
 
+// isolateTempDir points os.TempDir at a directory the test owns, so a file
+// that gk keeps on purpose does not outlive the test.
+func isolateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	return dir
+}
+
 func writePlanFile(t *testing.T, entries []rebasePlanEntry) string {
 	t.Helper()
 	data, err := json.Marshal(entries)
@@ -383,5 +392,101 @@ func TestRebasePlanPushedGuard(t *testing.T) {
 	subjects := repo.RunGit("log", "--reverse", "--format=%s", base+"..HEAD")
 	if subjects != "feat: rewritten\nfeat: two" {
 		t.Errorf("history = %q, want reworded subjects", subjects)
+	}
+}
+
+func TestRebasePlanRemovesTempDir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in short mode")
+	}
+	const reworded = "feat: renamed"
+
+	type fixture struct {
+		repo       *testutil.Repo
+		base       string
+		c1, c2, c3 string
+	}
+	// c2 depends on c1, so dropping c1 pauses on a conflict before c3.
+	newFixture := func(t *testing.T) fixture {
+		repo := testutil.NewRepo(t)
+		f := fixture{repo: repo, base: repo.RunGit("rev-parse", "HEAD")}
+		repo.WriteFile("f.txt", "line1\n")
+		f.c1 = repo.Commit("c1")
+		repo.WriteFile("f.txt", "line1\nline2\n")
+		f.c2 = repo.Commit("c2")
+		repo.WriteFile("g.txt", "g\n")
+		f.c3 = repo.Commit("c3")
+		return f
+	}
+	run := func(t *testing.T, f fixture, firstAction string) error {
+		plan := writePlanFile(t, []rebasePlanEntry{
+			{Action: firstAction, Commit: f.c1},
+			{Action: "pick", Commit: f.c2},
+			{Action: "reword", Commit: f.c3, Message: reworded},
+		})
+		cmd, _, _ := newRebaseCmd(t, f.repo.Dir)
+		cmd.SetArgs([]string{"--plan", plan, "--onto", f.base})
+		return cmd.ExecuteContext(context.Background())
+	}
+	pause := func(t *testing.T, f fixture) {
+		var ce *ConflictError
+		if err := run(t, f, "drop"); !errors.As(err, &ce) {
+			t.Fatalf("want ConflictError, got %v", err)
+		}
+	}
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T, f fixture)
+	}{
+		{"completed", func(t *testing.T, f fixture) {
+			if err := run(t, f, "pick"); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.repo.RunGit("log", "-1", "--format=%s"); got != reworded {
+				t.Errorf("subject = %q, want %q", got, reworded)
+			}
+		}},
+		{"dry-run json", func(t *testing.T, f fixture) {
+			prevDry, prevJSON := flagDryRun, flagJSON
+			flagDryRun, flagJSON = true, true
+			t.Cleanup(func() { flagDryRun, flagJSON = prevDry, prevJSON })
+			if err := run(t, f, "pick"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"git refuses to start", func(t *testing.T, f fixture) {
+			f.repo.WriteFile("f.txt", "dirty\n")
+			if err := run(t, f, "pick"); err == nil {
+				t.Fatal("want an error for a dirty tree")
+			}
+		}},
+		{"conflict then continue", func(t *testing.T, f fixture) {
+			pause(t, f)
+			f.repo.WriteFile("f.txt", "line2\n")
+			f.repo.RunGit("add", "f.txt")
+			f.repo.RunGit("-c", "core.editor=true", "rebase", "--continue")
+			if got := f.repo.RunGit("log", "-1", "--format=%s"); got != reworded {
+				t.Errorf("subject after continue = %q, want %q", got, reworded)
+			}
+		}},
+		{"conflict then abort", func(t *testing.T, f fixture) {
+			pause(t, f)
+			f.repo.RunGit("rebase", "--abort")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setRebaseTestEnv(t)
+			tmp := isolateTempDir(t)
+			f := newFixture(t)
+			tt.run(t, f)
+			if left, _ := filepath.Glob(filepath.Join(tmp, "gk-rebase-*")); len(left) != 0 {
+				t.Errorf("temp dirs left behind: %v", left)
+			}
+			if _, err := os.Stat(filepath.Join(f.repo.Dir, ".git", "rebase-merge")); !os.IsNotExist(err) {
+				t.Errorf("rebase state dir left behind (stat err=%v)", err)
+			}
+		})
 	}
 }

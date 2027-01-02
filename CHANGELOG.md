@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `gk rebase --plan` removes its `gk-rebase-*` temporary directory in every case. Before, it left the directory in the temporary directory of the system after a `--dry-run` with `--json`, a conflict, or an error.
+
 ## [0.173.3] - 2027-01-02
 
 ### Fixed

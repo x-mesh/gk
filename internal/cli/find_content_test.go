@@ -163,6 +163,32 @@ func TestFindContent_SinceAndAuthorNarrow(t *testing.T) {
 	}
 }
 
+// A date inside the history keeps the commits from that date on, whichever
+// chunk they fall in.
+func TestFindContent_SinceInsideTheHistory(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	for day := 1; day <= 12; day++ {
+		t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("2026-01-%02dT12:00:00Z", day))
+		if day%2 == 0 {
+			repo.WriteFile("hit.txt", fmt.Sprintf("needleTerm=%d\n", day))
+		} else {
+			repo.WriteFile("plain.txt", fmt.Sprintf("line %d\n", day))
+		}
+		repo.Commit(fmt.Sprintf("day %d", day))
+	}
+	const since = "2026-01-06T00:00:00Z"
+	want := strings.Fields(repo.RunGit("log", "--all", "--format=%H", "--since="+since, "-GneedleTerm"))
+	if len(want) != 4 {
+		t.Fatalf("one walk: %d commits, want those of days 6, 8, 10 and 12", len(want))
+	}
+	for _, split := range []struct{ chunkMin, chunkMax, workers int }{{1, 1, 1}, {2, 4, 3}, {32, 512, 8}} {
+		setFindContentSplit(t, split.chunkMin, split.chunkMax, split.workers)
+		if got := contentHashes(t, repo, findQuery{query: "needleTerm", since: since}); !slices.Equal(got, want) {
+			t.Errorf("split %+v: got %d commits %v, want %v", split, len(got), got, want)
+		}
+	}
+}
+
 // The listing reads no file content, so it succeeds where a diff fails. A
 // diff that fails must fail the search and not shorten it.
 func TestFindContent_DiffFailureIsAnError(t *testing.T) {

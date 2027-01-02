@@ -1,0 +1,115 @@
+package cli
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/x-mesh/gk/internal/config"
+	"github.com/x-mesh/gk/internal/git"
+	"github.com/x-mesh/gk/internal/testutil"
+)
+
+func TestSplitShellWords(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	t.Setenv("CFG", "/c d")
+	for in, want := range map[string][]string{
+		`ssh -F /a/b`:              {"ssh", "-F", "/a/b"},
+		"  ssh\t-F  x ":            {"ssh", "-F", "x"},
+		`ssh -F "/a b/c" -i 'd e'`: {"ssh", "-F", "/a b/c", "-i", "d e"},
+		`ssh -F /a\ b`:             {"ssh", "-F", "/a b"},
+		`ssh -F "a\"b\c"`:          {"ssh", "-F", `a"b\c`},
+		`ssh -F ~/x '~/y' a~/z`:    {"ssh", "-F", "/home/me/x", "~/y", "a~/z"},
+		`ssh -F $HOME/x '$HOME'`:   {"ssh", "-F", "/home/me/x", "$HOME"},
+		`ssh -F "${CFG}/x" ''`:     {"ssh", "-F", "/c d/x", ""},
+		``:                         nil,
+	} {
+		if got, ok := splitShellWords(in); !ok || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{`ssh $(x)`, "ssh `x`", `a; ssh`, `a | b`, `ssh "x`, `ssh 'x`, `ssh \`, `ssh ${A:-b}`, `ssh > x`, `a && b`} {
+		if got, ok := splitShellWords(in); ok {
+			t.Errorf("%s: %q, want no words", in, got)
+		}
+	}
+}
+
+func TestSSHConfigOption(t *testing.T) {
+	for in, want := range map[string]string{
+		"ssh":                         "",
+		"ssh -F a":                    "a",
+		"ssh -Fa":                     "a",
+		"ssh -vF a":                   "a",
+		"/usr/bin/ssh -i k -F a -p 1": "a",
+		"ssh -F a -F b":               "b",
+		"ssh -i -F a":                 "", // -F is the key file
+		"ssh -o IdentityFile=-F":      "",
+		"ssh host -F a":               "",
+		"LANG=C X=1 ssh -F a":         "a",
+		"ssh -F":                      "",
+		"ssh -F none":                 "none",
+	} {
+		if got := sshConfigOption(strings.Fields(in)); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The real ssh reads the file that git would give it.
+func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("no ssh")
+	}
+	r := testutil.NewRepo(t)
+	r.RunGit("remote", "add", "origin", "git@gk-test-alias:o/r.git")
+	dir := filepath.Join(t.TempDir(), "a b")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hub, lab := filepath.Join(dir, "hub"), filepath.Join(dir, "lab")
+	for path, host := range map[string]string{hub: "github.com", lab: "gitlab.com", filepath.Join(r.Dir, "rel"): "github.com"} {
+		if err := os.WriteFile(path, []byte("Host gk-test-alias\n  HostName "+host+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub := filepath.Join(r.Dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const unset = "\x00"
+	for _, tc := range []struct{ name, env, conf, wantErr string }{
+		{"no command", unset, "", `"gk-test-alias" is not github.com`},
+		{"core.sshCommand", unset, "ssh -F '" + hub + "'", ""},
+		{"GIT_SSH_COMMAND", "ssh -F '" + hub + "'", "", ""},
+		{"the variable wins", "ssh -F '" + lab + "'", "ssh -F '" + hub + "'", "gitlab.com in the SSH config"},
+		{"the variable without a file wins", "ssh -v", "ssh -F '" + hub + "'", "is not github.com"},
+		{"a file relative to the worktree", unset, "ssh -F rel", ""},
+		{"a missing file", unset, "ssh -F /missing/cfg", "/missing/cfg"},
+		{"a shell script", unset, "true; ssh -F '" + hub + "'", "core.sshCommand is not a plain command"},
+		{"a shell script without a file", unset, "true; ssh", `"gk-test-alias" is not github.com`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GIT_SSH_COMMAND", strings.Trim(tc.env, unset))
+			if tc.env == unset {
+				os.Unsetenv("GIT_SSH_COMMAND")
+			}
+			r.RunGit("config", "core.sshCommand", tc.conf)
+			if tc.conf == "" {
+				r.RunGit("config", "--unset", "core.sshCommand")
+			}
+			owner, _, err := currentRepoSlug(context.Background(), config.Config{}, &git.ExecRunner{Dir: sub})
+			if tc.wantErr == "" {
+				if err != nil || owner != "o" {
+					t.Errorf("owner = %q, %v", owner, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}

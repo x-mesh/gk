@@ -203,7 +203,7 @@ func githubSlugForRemote(ctx context.Context, common, remote string) string {
 	}
 	url := strings.TrimSpace(string(out))
 	meta := config.ParseRemoteMeta(url)
-	if meta.Owner == "" || meta.Repo == "" || checkGitHubRemote(ctx, url, meta.Host) != nil {
+	if meta.Owner == "" || meta.Repo == "" || checkGitHubRemote(ctx, runner, url, meta.Host) != nil {
 		return ""
 	}
 	return meta.Owner + "/" + meta.Repo

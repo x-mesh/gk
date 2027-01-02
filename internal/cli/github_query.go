@@ -234,7 +234,7 @@ func currentRepoSlug(ctx context.Context, cfg config.Config, runner git.Runner) 
 	if meta.Owner == "" || meta.Repo == "" {
 		return "", "", fmt.Errorf("could not parse owner/repo from %s URL %q", remote, url)
 	}
-	if err := checkGitHubRemote(ctx, url, meta.Host); err != nil {
+	if err := checkGitHubRemote(ctx, runner, url, meta.Host); err != nil {
 		return "", "", fmt.Errorf("%s %w — gk reads GitHub on github.com only", remote, err)
 	}
 	return meta.Owner, meta.Repo, nil
@@ -252,7 +252,7 @@ func originOwner(ctx context.Context, cfg config.Config, runner git.Runner) stri
 		return ""
 	}
 	meta := config.ParseRemoteMeta(url)
-	if meta.Owner == "" || checkGitHubRemote(ctx, url, meta.Host) != nil {
+	if meta.Owner == "" || checkGitHubRemote(ctx, runner, url, meta.Host) != nil {
 		return ""
 	}
 	return meta.Owner

@@ -29,7 +29,11 @@ func browseCloneCandidates(ctx context.Context, cfg config.CloneConfig, errOut i
 				"pass <owner>/<repo> directly, or add one under clone.hosts")
 	}
 
-	client := &ghapi.Client{Token: ghapi.ResolveToken()}
+	token, err := ghapi.ResolveToken(ctx)
+	if err != nil {
+		fmt.Fprintf(errOut, "warn: gk clone: %v; only public repositories are listed\n", err)
+	}
+	client := &ghapi.Client{Token: token}
 	// One REST round-trip per profile, each paginated — on a slow link this is
 	// seconds of silence before the picker appears, which reads as "it hung"
 	// or "the network is down". Name the owners being listed so the wait is

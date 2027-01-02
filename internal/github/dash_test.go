@@ -502,3 +502,23 @@ func TestDashPRQueryMergedFragment(t *testing.T) {
 		}
 	}
 }
+
+// The reason of either query is in the error.
+func TestDashboardUnreadableRepoKeepsTheReason(t *testing.T) {
+	null := func(data map[string]any, reason bool) func(http.ResponseWriter, dashReq) {
+		data["repository"] = nil
+		body := map[string]any{"data": data}
+		if reason {
+			body["errors"] = []any{map[string]any{"path": []any{"repository"}, "message": "Could not resolve"}}
+		}
+		return func(w http.ResponseWriter, _ dashReq) { writeJSON(t, w, body) }
+	}
+	for _, prHasIt := range []bool{true, false} {
+		srv, _, _, _ := dashServer(t, null(prData(true), prHasIt), null(issueData(true), !prHasIt))
+		_, err := (&Client{APIBase: srv.URL, Token: "tok"}).Dashboard(context.Background(), fullQuery())
+		var repo *RepoUnreadableError
+		if !errors.As(err, &repo) || repo.Reason != "Could not resolve" {
+			t.Errorf("reason on the pr query %v: err = %v", prHasIt, err)
+		}
+	}
+}

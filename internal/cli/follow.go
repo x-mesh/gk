@@ -174,10 +174,13 @@ func runFollow(cmd *cobra.Command, args []string) error {
 	if terr != nil {
 		return terr
 	}
-	token := ghapi.ResolveToken()
+	token, tokenErr := ghapi.ResolveToken(cmdCtx(cmd))
 	useEvents, refFallback := followEngineDecision(engine, len(onRaw) > 0, followTriggersNeedAPI(triggers), token != "")
 
 	errOut := cmd.ErrOrStderr()
+	if tokenErr != nil && engine != "ref" {
+		fmt.Fprintf(errOut, "warn: follow: %v\n", tokenErr)
+	}
 	if engine == "ref" && len(onRaw) > 0 {
 		fmt.Fprintln(errOut, "warn: follow: --on is ignored by the ref engine (it watches the branch, not GitHub events)")
 	}

@@ -319,9 +319,12 @@ func (c *Client) Dashboard(ctx context.Context, q DashQuery) (*DashResult, error
 	if errors.As(prErr, &rl) || errors.As(issueErr, &rl) {
 		return nil, rl
 	}
-	var noRepo *RepoUnreadableError
-	if errors.As(prErr, &noRepo) && errors.As(issueErr, &noRepo) {
-		return nil, noRepo
+	var prRepo, issueRepo *RepoUnreadableError
+	if errors.As(prErr, &prRepo) && errors.As(issueErr, &issueRepo) {
+		if prRepo.Reason == "" {
+			return nil, issueRepo
+		}
+		return nil, prRepo
 	}
 	if prErr != nil && issueErr != nil {
 		return nil, errors.Join(prErr, issueErr)

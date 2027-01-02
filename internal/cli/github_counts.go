@@ -35,7 +35,8 @@ func fetchGitHubCounts(ctx context.Context, runner git.Runner, slug string) (git
 	tctx, cancel := context.WithTimeout(ctx, githubFetchTimeout)
 	defer cancel()
 
-	token := ghapi.ResolveToken()
+	// Without a token the counts are those of a public repository.
+	token, _ := ghapi.ResolveToken(tctx)
 	client := &ghapi.Client{Token: token}
 
 	openPRs, err := client.SearchCount(tctx, "repo:"+slug+" is:open is:pr")

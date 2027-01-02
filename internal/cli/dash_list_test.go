@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/x-mesh/gk/internal/git"
 	ghapi "github.com/x-mesh/gk/internal/github"
 )
@@ -103,12 +104,20 @@ func TestDashScreenReadsAgainAfterSilence(t *testing.T) {
 		t.Fatalf("inFlight = %v, status = %q, want one line with the timeout", m.inFlight, s)
 	}
 	silent.Store(false)
-	before := m.seq
-	if m.Update(key("r")); m.seq != before+1 {
-		t.Fatalf("r started no read")
+	dashReadTimeout = 30 * time.Second
+	_, cmd := m.Update(key("r"))
+	if cmd == nil {
+		t.Fatal("r started no read")
 	}
-	setDashReadTimeout(t, 30*time.Second)
-	m.Update(m.startFetch()())
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("r started no batch of reads")
+	}
+	for _, c := range batch {
+		if c != nil {
+			m.Update(c())
+		}
+	}
 	if !strings.Contains(m.View(), "feat: a dashboard") {
 		t.Errorf("view = %q, want the PR", m.View())
 	}

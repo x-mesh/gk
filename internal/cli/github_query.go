@@ -357,13 +357,19 @@ func runGitHubList(cmd *cobra.Command, args []string, isPR bool) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 	runner := &git.ExecRunner{Dir: RepoFlag()}
-	token := ghapi.ResolveToken()
+	token, tokenErr := ghapi.ResolveToken(ctx)
 
 	filters := readGitHubFilters(cmd, isPR)
 	// @me qualifiers (--mine/--review/--assigned) need a token, or the search
 	// API rejects them (422) — guard early with a clear message.
 	if filters.needsToken() && token == "" {
+		if tokenErr != nil {
+			return tokenErr
+		}
 		return fmt.Errorf("--mine/--review/--assigned need a GitHub token to resolve @me — set GH_TOKEN / GITHUB_TOKEN or run 'gh auth login'")
+	}
+	if tokenErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warn: %v; only public repositories are listed\n", tokenErr)
 	}
 	client := &ghapi.Client{Token: token}
 

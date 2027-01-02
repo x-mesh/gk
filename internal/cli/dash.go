@@ -185,7 +185,10 @@ func newDashEnv(ctx context.Context, cmd *cobra.Command, args []string) (dashEnv
 	if err != nil {
 		return dashEnv{}, fmt.Errorf("load config: %w", err)
 	}
-	token := ghapi.ResolveToken()
+	token, err := ghapi.ResolveToken(ctx)
+	if err != nil {
+		return dashEnv{}, fmt.Errorf("gk dash: %w", err)
+	}
 	if token == "" {
 		return dashEnv{}, errors.New("gk dash needs a GitHub token: set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login'")
 	}

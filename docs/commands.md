@@ -1088,7 +1088,7 @@ The repository list is fetched from `api.github.com` **directly over HTTP — no
 
 1. `GH_TOKEN`
 2. `GITHUB_TOKEN`
-3. `gh`'s own stored auth — `~/.config/gh/hosts.yml` (or `$GH_CONFIG_DIR`), read as a plain file, so a prior `gh auth login` is reused even when the CLI itself isn't on `PATH`. If the file has a github.com login without a token, because `gh` keeps the token in the credential store of the system, gk runs `gh auth token`.
+3. `gh`'s own stored auth — `hosts.yml` in `$GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/gh`, or `~/.config/gh`, read as a plain file, so a prior `gh auth login` is reused even when the CLI itself isn't on `PATH`. If the file has a github.com login without a token, because `gh` keeps the token in the credential store of the system, gk runs `gh auth token`. If that fails or does not answer in one minute, gk shows the reason.
 
 With none of those, the request is unauthenticated: public repositories only, subject to GitHub's 60-requests/hour anonymous rate limit. SSH keys authenticate the git wire protocol (clone/push), **not** this REST API, so they are not a token source here — without a token, a profile's private repositories do not appear in the list. Profiles whose host is not github.com (e.g. a GitLab alias) are skipped in this mode; clone them by typing `owner/repo` or a URL directly.
 
@@ -4569,8 +4569,7 @@ generator moved to `gk pr new` — see below.)
 Auth is resolved from `GH_TOKEN` / `GITHUB_TOKEN` / a prior `gh auth login`
 (read from `~/.config/gh/hosts.yml`, or with `gh auth token` when `gh` keeps the
 token in the credential store of the system). Without a
-token only public results show, under a lower rate limit. When `gh` stored
-its token in the OS keyring, expose it with `export GH_TOKEN=$(gh auth token)`.
+token only public results show, under a lower rate limit.
 
 #### Synopsis
 

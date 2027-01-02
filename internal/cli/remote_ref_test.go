@@ -2,9 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/x-mesh/gk/internal/git"
 	"github.com/x-mesh/gk/internal/testutil"
 )
 
@@ -350,5 +352,21 @@ func TestSyncMergeSubjectKeepsShortBaseName(t *testing.T) {
 	}
 	if got := repo.RunGit("log", "-1", "--format=%s"); got != "Merge branch 'main' into feat/x" {
 		t.Errorf("subject = %q", got)
+	}
+}
+
+func TestWorktreeDefaultBranch_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
+	for shadow, names := range remoteNameShadows {
+		t.Run(shadow, func(t *testing.T) {
+			_, downstream := setupFeatureFromMain(t)
+			downstream.RunGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			for _, name := range names {
+				shadowRemoteRef(t, downstream, "branch", name)
+			}
+			got, ok := probeDefaultBranchForWorktree(context.Background(), &git.ExecRunner{Dir: downstream.Dir})
+			if got != "main" || !ok {
+				t.Errorf("default branch = %q, %v, want main, true", got, ok)
+			}
+		})
 	}
 }

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.173.4] - 2027-01-02
+
 ### Fixed
 
 - gk no longer reports that histories diverged when git cannot compare them, for example because an object is missing. `gk merge --into`, `gk ship`, `gk refresh`, `gk pull --with-base`, and `gk sync --upstream-only` now show the error of git. Before, they advised steps such as `gk sync` or `gk pull`, which do not fix it.

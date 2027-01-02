@@ -83,6 +83,12 @@ func TestSyncSkipsSelfFFWhenDiverged(t *testing.T) {
 	if got, want := repo.RunGit("merge-base", "HEAD", "main"), repo.RunGit("rev-parse", "main"); got != want {
 		t.Errorf("main is not integrated: merge base %s, want %s", got, want)
 	}
+	if got := repo.RunGit("log", "--format=%s", "main..HEAD"); got != "local" {
+		t.Errorf("commits on top of main = %q, want only the local one", got)
+	}
+	if strings.Contains(buf.String(), "self-ff:") {
+		t.Errorf("the summary reports a fast-forward of self:\n%s", buf)
+	}
 }
 
 // The changes that --autostash put away come back when the sync stops.
@@ -91,11 +97,16 @@ func TestSyncSelfFFFailureRestoresAutostash(t *testing.T) {
 	repo.WriteFile("remote.txt", "mine\n")
 	repo.WriteFile("a.txt", "edited\n")
 	cmd, buf := buildSyncCmd(t, repo.Dir, "--base", "main", "--autostash")
-	if err := cmd.Execute(); err == nil {
-		t.Fatalf("sync succeeded\n%s", buf)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "origin/feat/x") {
+		t.Fatalf("err = %v, want a failed fast-forward to origin/feat/x\n%s", err, buf)
 	}
 	if got := repo.RunGit("status", "--porcelain"); got != " M a.txt\n?? remote.txt" {
 		t.Errorf("status = %q, want the edit and the untracked file", got)
+	}
+	for file, want := range map[string]string{"a.txt": "edited\n", "remote.txt": "mine\n"} {
+		if got, err := os.ReadFile(filepath.Join(repo.Dir, file)); err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v; want %q", file, got, err, want)
+		}
 	}
 	if got := repo.RunGit("stash", "list"); got != "" {
 		t.Errorf("stash left: %s", got)

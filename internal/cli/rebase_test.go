@@ -470,6 +470,20 @@ func TestRebasePlanRemovesTempDir(t *testing.T) {
 				t.Errorf("subject after continue = %q, want %q", got, reworded)
 			}
 		}},
+		{"conflict then continue after a move", func(t *testing.T, f fixture) {
+			pause(t, f)
+			moved := filepath.Join(t.TempDir(), "moved repo")
+			if err := os.Rename(f.repo.Dir, moved); err != nil {
+				t.Fatal(err)
+			}
+			f.repo.Dir = moved
+			f.repo.WriteFile("f.txt", "line2\n")
+			f.repo.RunGit("add", "f.txt")
+			f.repo.RunGit("-c", "core.editor=true", "rebase", "--continue")
+			if got := f.repo.RunGit("log", "-1", "--format=%s"); got != reworded {
+				t.Errorf("subject after continue = %q, want %q", got, reworded)
+			}
+		}},
 		{"conflict then abort", func(t *testing.T, f fixture) {
 			pause(t, f)
 			f.repo.RunGit("rebase", "--abort")

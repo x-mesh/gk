@@ -97,7 +97,8 @@ contract applies (gk resolve --ai, gk continue / gk abort).`,
 // rewriteRebaseTodo replaces git's generated todo with the validated one. It
 // copies the reword messages next to git's todo: a paused rebase still needs
 // them after the parent gk process exits, and git deletes that directory when
-// the rebase finishes or aborts.
+// the rebase finishes or aborts. The todo asks git for their path when it runs,
+// so a paused rebase survives a move of the repository.
 func rewriteRebaseTodo(todoPath, preparedPath string) error {
 	if preparedPath == "" {
 		return fmt.Errorf("rebase-todo-editor: %s is not set — this command is internal to `gk rebase --plan`", rebaseTodoEnv)
@@ -106,10 +107,7 @@ func rewriteRebaseTodo(todoPath, preparedPath string) error {
 	if err != nil {
 		return fmt.Errorf("rebase-todo-editor: read prepared todo: %w", err)
 	}
-	stateDir, err := filepath.Abs(filepath.Dir(todoPath))
-	if err != nil {
-		return fmt.Errorf("rebase-todo-editor: locate rebase state: %w", err)
-	}
+	stateDir := filepath.Dir(todoPath)
 	entries, err := os.ReadDir(filepath.Dir(preparedPath))
 	if err != nil {
 		return fmt.Errorf("rebase-todo-editor: list reword messages: %w", err)
@@ -127,7 +125,8 @@ func rewriteRebaseTodo(todoPath, preparedPath string) error {
 		if err := os.WriteFile(dst, message, 0o600); err != nil {
 			return fmt.Errorf("rebase-todo-editor: write reword message: %w", err)
 		}
-		content = bytes.ReplaceAll(content, []byte(shellQuote(src)), []byte(shellQuote(dst)))
+		messagePath := fmt.Sprintf(`"$(git rev-parse --git-path %s/%s)"`, filepath.Base(stateDir), entry.Name())
+		content = bytes.ReplaceAll(content, []byte(shellQuote(src)), []byte(messagePath))
 	}
 	if err := os.WriteFile(todoPath, content, 0o644); err != nil {
 		return fmt.Errorf("rebase-todo-editor: write todo: %w", err)

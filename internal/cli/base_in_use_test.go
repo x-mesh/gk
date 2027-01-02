@@ -63,7 +63,7 @@ func TestSyncFetch_BaseInUse(t *testing.T) {
 				feature := downstream.RunGit("rev-parse", "HEAD")
 				status := wt.RunGit("status", "--porcelain")
 
-				root, buf := buildSyncCmd(downstream.Dir, "--base", "main", flag)
+				root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", flag)
 				if err := root.Execute(); err != nil {
 					t.Fatalf("sync: %v\n%s", err, buf)
 				}
@@ -104,7 +104,7 @@ func TestSyncFetch_BaseInUseAndAheadUsesLocalBase(t *testing.T) {
 	wt.WriteFile("local.txt", "local\n")
 	tip := wt.Commit("local only")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync: %v\n%s", err, buf)
 	}
@@ -116,7 +116,7 @@ func TestSyncFetch_BaseInUseAndAheadUsesLocalBase(t *testing.T) {
 func TestSyncFetch_FreeBaseStillMoves(t *testing.T) {
 	upstream, downstream := setupFeatureFromMain(t)
 	remoteTip := advanceRemoteMain(t, upstream, downstream)
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync: %v\n%s", err, buf)
 	}
@@ -237,7 +237,7 @@ func TestSyncFetch_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
 				decoy := downstream.RunGit("commit-tree", "main^{tree}", "-p", "main", "-m", "decoy")
 				downstream.RunGit(kind, "origin/main", decoy)
 
-				root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+				root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 				if err := root.Execute(); err != nil {
 					t.Fatalf("sync: %v\n%s", err, buf)
 				}
@@ -273,7 +273,7 @@ func TestSyncFetch_FailsWhenWorktreesAreUnknown(t *testing.T) {
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-			root, buf := buildSyncCmd(downstream.Dir, "--base", "main", flag)
+			root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", flag)
 			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "injected") {
 				t.Errorf("err = %v, want the worktree error\n%s", err, buf)
 			}

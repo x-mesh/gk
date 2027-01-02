@@ -16,7 +16,12 @@ import (
 // buildSyncCmd wires a cobra root + `sync` subcommand targeting repoDir
 // for the new "catch up to base" sync. Test-local because the real init()
 // registers against the global rootCmd.
-func buildSyncCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildSyncCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	repo, verbose, dryRun, jsonOut, noColor := flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor
+	t.Cleanup(func() {
+		flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor = repo, verbose, dryRun, jsonOut, noColor
+	})
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -45,6 +50,26 @@ func buildSyncCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.B
 	allArgs := append([]string{"--repo", repoDir, "sync"}, extraArgs...)
 	testRoot.SetArgs(allArgs)
 	return testRoot, buf
+}
+
+func TestBuildSyncCmd_RestoresGlobalFlags(t *testing.T) {
+	type flags struct {
+		repo                           string
+		verbose, dryRun, json, noColor bool
+	}
+	read := func() flags { return flags{flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor} }
+	write := func(f flags) {
+		flagRepo, flagVerbose, flagDryRun, flagJSON, flagNoColor = f.repo, f.verbose, f.dryRun, f.json, f.noColor
+	}
+	orig := read()
+	t.Cleanup(func() { write(orig) })
+
+	want := flags{repo: "before", verbose: true, dryRun: true, json: true}
+	write(want)
+	t.Run("build", func(t *testing.T) { buildSyncCmd(t, t.TempDir()) })
+	if got := read(); got != want {
+		t.Errorf("global flags = %+v, want %+v", got, want)
+	}
 }
 
 // execRunnerFor returns a live git.ExecRunner rooted at the repo directory.
@@ -147,7 +172,7 @@ func TestSyncCmd_MutexFlags(t *testing.T) {
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, "+"), func(t *testing.T) {
-			root, _ := buildSyncCmd(repo.Dir, args...)
+			root, _ := buildSyncCmd(t, repo.Dir, args...)
 			err := root.Execute()
 			if err == nil {
 				t.Fatal("expected mutex error")
@@ -188,7 +213,7 @@ func TestSyncCmd_AncestorFastForwards(t *testing.T) {
 	// either pre-advance local main ourselves or pass --fetch. Use
 	// --fetch here — the test's intent is "given the latest upstream,
 	// catch the feature branch up to it".
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("ancestor sync failed: %v\n%s", err, buf.String())
 	}
@@ -214,7 +239,7 @@ func TestSyncCmd_DivergedRebaseSuccess(t *testing.T) {
 	downstream.WriteFile("c.txt", "feat-x\n")
 	downstream.Commit("feat: c")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("rebase sync failed: %v\n%s", err, buf.String())
 	}
@@ -257,7 +282,7 @@ func TestSyncCmd_SelfFFCountSeparated(t *testing.T) {
 	// self-FF delta we're trying to verify never materialises.
 	downstream.RunGit("fetch", "origin", "feat/x")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync failed: %v\n%s", err, buf.String())
 	}
@@ -291,7 +316,7 @@ func TestSyncCmd_DivergedRebaseConflict(t *testing.T) {
 	downstream.WriteFile("a.txt", "downstream change\n")
 	downstream.Commit("feat: downstream a")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--fetch")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected conflict error, got success.\n%s", buf.String())
@@ -319,7 +344,7 @@ func TestSyncCmd_DivergedStrategyMerge(t *testing.T) {
 	downstream.WriteFile("c.txt", "feat-x\n")
 	downstream.Commit("feat: c")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--strategy", "merge", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--strategy", "merge", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("merge sync failed: %v\n%s", err, buf.String())
 	}
@@ -345,7 +370,7 @@ func TestSyncCmd_FFOnlyDivergedRejection(t *testing.T) {
 	downstream.WriteFile("c.txt", "feat-x\n")
 	downstream.Commit("feat: c")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--strategy", "ff-only", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--strategy", "ff-only", "--fetch")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected ff-only rejection, got success.\n%s", buf.String())
@@ -370,7 +395,7 @@ func TestSyncCmd_DirtyAutostash(t *testing.T) {
 	// Dirty tree on a file the integration won't touch.
 	downstream.WriteFile("dirty.txt", "wip\n")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main", "--autostash", "--fetch")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", "--autostash", "--fetch")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("autostash sync failed: %v\n%s", err, buf.String())
 	}
@@ -397,7 +422,7 @@ func TestSyncCmd_UpstreamOnlyLegacy(t *testing.T) {
 
 	// downstream's main is still the old SHA but has @{u} = origin/main.
 	t.Setenv("GK_SUPPRESS_DEPRECATION", "")
-	root, buf := buildSyncCmd(downstream.Dir, "--upstream-only")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--upstream-only")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("upstream-only legacy sync failed: %v\n%s", err, buf.String())
 	}
@@ -428,7 +453,7 @@ func TestSyncLegacy_DeprecationSuppressed(t *testing.T) {
 	upstream.Commit("feat: b")
 
 	t.Setenv("GK_SUPPRESS_DEPRECATION", "1")
-	root, buf := buildSyncCmd(downstream.Dir, "--upstream-only")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--upstream-only")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("upstream-only with suppressed deprecation failed: %v\n%s",
 			err, buf.String())
@@ -451,7 +476,7 @@ func TestSyncCmd_DefaultNoFetch(t *testing.T) {
 	advanceLocalBase(t, downstream)
 	downstream.RunGit("remote", "set-url", "origin", "/nonexistent/path")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("default sync failed (must not need network): %v\n%s",
 			err, buf.String())
@@ -479,7 +504,7 @@ func TestSyncCmd_StaleBaseHintPrinted(t *testing.T) {
 	downstream.WriteFile("c.txt", "feat-x\n")
 	downstream.Commit("feat: c")
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync failed: %v\n%s", err, buf.String())
 	}
@@ -514,7 +539,7 @@ func TestSyncCmd_LocalBaseMissing(t *testing.T) {
 		downstream.RunGit("branch", "-D", "main")
 	}
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected error for missing local base, got success.\n%s", buf.String())
@@ -564,7 +589,7 @@ func setupForkedFromDevelop(t *testing.T) *testutil.Repo {
 func TestSyncCmd_ForkParentOverridesDefault(t *testing.T) {
 	downstream := setupForkedFromDevelop(t)
 
-	root, buf := buildSyncCmd(downstream.Dir) // no --base
+	root, buf := buildSyncCmd(t, downstream.Dir) // no --base
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync failed: %v\n%s", err, buf.String())
 	}
@@ -584,7 +609,7 @@ func TestSyncCmd_ForkParentOverridesDefault(t *testing.T) {
 func TestSyncCmd_ExplicitBaseBeatsForkParent(t *testing.T) {
 	downstream := setupForkedFromDevelop(t)
 
-	root, buf := buildSyncCmd(downstream.Dir, "--base", "main")
+	root, buf := buildSyncCmd(t, downstream.Dir, "--base", "main")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync --base main failed: %v\n%s", err, buf.String())
 	}
@@ -606,7 +631,7 @@ func TestSyncCmd_IgnoresInferredParent(t *testing.T) {
 	// inference *would* fire if it were consulted.
 	downstream.RunGit("config", "--unset", "branch.feat/x.gk-parent")
 
-	root, buf := buildSyncCmd(downstream.Dir) // no --base
+	root, buf := buildSyncCmd(t, downstream.Dir) // no --base
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync failed: %v\n%s", err, buf.String())
 	}
@@ -628,7 +653,7 @@ func TestSyncCmd_NoRemoteFallsBackToLocalMain(t *testing.T) {
 	repo.WriteFile("b.txt", "dev\n")
 	repo.Commit("develop ahead")
 
-	root, buf := buildSyncCmd(repo.Dir)
+	root, buf := buildSyncCmd(t, repo.Dir)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync failed in remote-less repo with local main: %v\n%s", err, buf.String())
 	}
@@ -645,7 +670,7 @@ func TestSyncCmd_NoRemoteNoLocalTrunkStillFails(t *testing.T) {
 	repo.CreateBranch("feat/x")
 	repo.Checkout("feat/x")
 
-	root, buf := buildSyncCmd(repo.Dir)
+	root, buf := buildSyncCmd(t, repo.Dir)
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "could not determine base branch") {
 		t.Fatalf("expected base-detection failure without main/master, got err=%v\n%s", err, buf.String())
@@ -669,7 +694,7 @@ func TestSyncCmd_ForkParentNoRemote(t *testing.T) {
 	repo.Checkout("feat/x")
 	repo.RunGit("config", "branch.feat/x.gk-parent", "develop")
 
-	root, buf := buildSyncCmd(repo.Dir) // no remote, no --base
+	root, buf := buildSyncCmd(t, repo.Dir) // no remote, no --base
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sync failed in remote-less repo with gk-parent: %v\n%s", err, buf.String())
 	}

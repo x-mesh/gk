@@ -3,6 +3,7 @@ package initx
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,21 @@ func TestAnalyzeBranches_BranchInAnotherWorktree(t *testing.T) {
 	if !slices.Contains(protected, "develop") {
 		t.Errorf("protected = %q, want develop in it", protected)
 	}
-	if strings.Contains(strings.Join(patterns, " "), `\+`) {
-		t.Errorf("patterns = %q, want no worktree marker", patterns)
+	if len(patterns) != 1 {
+		t.Fatalf("patterns = %q, want one combined pattern", patterns)
+	}
+	re := regexp.MustCompile(patterns[0])
+	if !re.MatchString("topic/x") || re.MatchString("+ topic/x") {
+		t.Errorf("pattern = %q, want it to match topic/x and not + topic/x", patterns[0])
+	}
+}
+
+func TestAnalyzeBranches_RemoteHeadOnLocalBranch(t *testing.T) {
+	repo := testutil.NewRepo(t)
+	repo.RunGit("branch", "release/1.x")
+	repo.RunGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/release/1.x")
+	base, _, _ := analyzeBranches(context.Background(), &git.ExecRunner{Dir: repo.Dir})
+	if base != "release/1.x" {
+		t.Errorf("base branch = %q, want release/1.x", base)
 	}
 }

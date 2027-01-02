@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/x-mesh/gk/internal/config"
 	"github.com/x-mesh/gk/internal/git"
@@ -17,6 +19,8 @@ import (
 func TestSplitShellWords(t *testing.T) {
 	t.Setenv("HOME", "/home/me")
 	t.Setenv("CFG", "/c d")
+	t.Setenv("SPACED", "-F x")
+	t.Setenv("GLOB", "*")
 	for in, want := range map[string][]string{
 		`ssh -F /a/b`:              {"ssh", "-F", "/a/b"},
 		"  ssh\t-F  x ":            {"ssh", "-F", "x"},
@@ -32,7 +36,7 @@ func TestSplitShellWords(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q", in, got, ok, want)
 		}
 	}
-	for _, in := range []string{`ssh $(x)`, "ssh `x`", `a; ssh`, `a | b`, `ssh "x`, `ssh 'x`, `ssh \`, `ssh ${A:-b}`, `ssh > x`, `a && b`} {
+	for _, in := range []string{`ssh $(x)`, "ssh `x`", `a; ssh`, `a | b`, `ssh "x`, `ssh 'x`, `ssh \`, `ssh ${A:-b}`, `ssh > x`, `a && b`, "a\nb", `ssh -F ~me/x`, `ssh $SPACED`, `ssh $GLOB`} {
 		if got, ok := splitShellWords(in); ok {
 			t.Errorf("%s: %q, want no words", in, got)
 		}
@@ -86,6 +90,7 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GK_TEST_SSH_OPTIONS", "-o HostName=github.com")
 	const unset = "\x00"
 	for _, tc := range []struct{ name, env, conf, wantErr string }{
 		{"no command", unset, "", `"gk-test-alias" is not github.com`},
@@ -102,9 +107,17 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 		{"a file for a user", unset, "ssh -F '" + user + "' -o User=me", ""},
 		{"a file for another user", unset, "ssh -F '" + user + "'", `"gk-test-alias" is not github.com`},
 		{"a bad option", "ssh -o NoSuchOption=1", "", "nosuchoption"},
-		{"a shell script with a host name", "true; ssh -o HostName=github.com", "", "GIT_SSH_COMMAND is not a plain command"},
-		{"a shell script", unset, "true; ssh -F '" + hub + "'", "core.sshCommand is not a plain command"},
-		{"a shell script without a file", unset, "true; ssh", `"gk-test-alias" is not github.com`},
+		// git gives these to a shell, and so does gk.
+		{"two commands", unset, "true; ssh -F '" + hub + "'", ""},
+		{"two commands without an option", unset, "true; ssh", `"gk-test-alias" is not github.com`},
+		{"a substitution", "ssh -o HostName=$(echo github.com)", "", ""},
+		{"a substitution with another host", "ssh -o HostName=$(echo gitlab.com)", "", "gitlab.com in the SSH config"},
+		{"a function", unset, "f() { ssh -F '" + hub + "' \"$@\"; }; f", ""},
+		{"a pattern relative to the worktree", unset, "ssh -F re?", ""},
+		{"a variable with two words", "ssh $GK_TEST_SSH_OPTIONS", "", ""},
+		{"a default value", "ssh -F \"${GK_TEST_NOT_SET:-" + hub + "}\"", "", ""},
+		{"a shell command that fails", unset, "echo no key >&2; exit 3;", "core.sshCommand: no key"},
+		{"a shell command that is no ssh", "true; echo", "", "GIT_SSH_COMMAND: no hostname in the output"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GIT_SSH_COMMAND", strings.Trim(tc.env, unset))
@@ -172,5 +185,20 @@ func TestGitHubNameWithoutAnSSHAnswer(t *testing.T) {
 	runner := &git.ExecRunner{Dir: r.Dir}
 	if err := checkGitHubRemote(context.Background(), runner, "git@github.com-work:o/r.git", "github.com-work"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestSSHCommandThatHangs(t *testing.T) {
+	defer func(d time.Duration) { sshConfigTimeout = d }(sshConfigTimeout)
+	sshConfigTimeout = 100 * time.Millisecond
+	r := testutil.NewRepo(t)
+	t.Setenv("GIT_SSH_COMMAND", "sleep 30; ssh")
+	start := time.Now()
+	err := checkGitHubRemote(context.Background(), &git.ExecRunner{Dir: r.Dir}, "git@gk-test-alias:o/r.git", "gk-test-alias")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v", err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s", took)
 	}
 }

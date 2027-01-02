@@ -19,8 +19,9 @@ import (
 )
 
 // sshConfigTimeout bounds ssh -G, which runs the "Match exec" commands of the
-// user's SSH config.
-const sshConfigTimeout = 5 * time.Second
+// user's SSH config, and the SSH command of git when it needs a shell. Tests
+// change it.
+var sshConfigTimeout = 5 * time.Second
 
 // checkGitHubRemote returns nil when the remote URL with this host is on
 // GitHub, and else an error that says what the host is. The host of an SSH URL
@@ -38,11 +39,7 @@ func checkGitHubRemote(ctx context.Context, runner git.Runner, url, host string)
 	if h := strings.ToLower(dest.host); h == "github.com" || h == "ssh.github.com" {
 		return nil
 	}
-	var name string
-	options, err := gitSSHOptions(ctx, runner)
-	if err == nil {
-		name, err = sshHostName(ctx, options, dest)
-	}
+	name, err := sshHostName(ctx, runner, dest)
 	// Without an entry in the SSH config, or without an answer, the name in
 	// the URL is all there is to go by.
 	if (err != nil || strings.EqualFold(name, dest.host)) && isGitHubHost(dest.host) {
@@ -93,14 +90,13 @@ func isSSHURL(url string) bool {
 	return !ok || scheme == "ssh" || scheme == "git+ssh" || scheme == "ssh+git"
 }
 
-// sshHostName returns the HostName that the SSH config gives dest, which is
-// its host without an entry. An entry can depend on the user and the port.
-// options come before the ones for dest, as git passes them. It opens no
-// connection.
-func sshHostName(ctx context.Context, options []string, dest sshDestination) (string, error) {
+// sshHostName returns the HostName that ssh takes for dest when git runs it,
+// which is the host of dest without an entry in the SSH config. An entry can
+// depend on the user and the port. ssh -G opens no connection.
+func sshHostName(ctx context.Context, runner git.Runner, dest sshDestination) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sshConfigTimeout)
 	defer cancel()
-	args := slices.Clone(options)
+	var args []string
 	if dest.port != "" {
 		args = append(args, "-p", dest.port)
 	}
@@ -108,52 +104,61 @@ func sshHostName(ctx context.Context, options []string, dest sshDestination) (st
 	if dest.user != "" {
 		target = dest.user + "@" + target
 	}
-	args = append(args, "-G", "--", target)
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	// A child of ssh that keeps the pipes open must not hold the command.
+	cmd, source, err := gitSSHCommand(ctx, runner, append(args, "-G", "--", target))
+	if err != nil {
+		return "", err
+	}
+	// A child that keeps the pipes open must not hold the command.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", fmt.Errorf("%s: %w", source, ctx.Err())
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			if msg := strings.TrimSpace(stripControlChars(string(exit.Stderr))); msg != "" {
-				return "", fmt.Errorf("ssh -G: %s", msg)
+				return "", fmt.Errorf("%s: %s", source, msg)
 			}
 		}
-		return "", fmt.Errorf("ssh -G: %w", err)
+		return "", fmt.Errorf("%s: %w", source, err)
 	}
 	for sc := bufio.NewScanner(bytes.NewReader(out)); sc.Scan(); {
 		if name, ok := strings.CutPrefix(sc.Text(), "hostname "); ok {
 			return strings.TrimSpace(name), nil
 		}
 	}
-	return "", errors.New("ssh -G: no hostname in the output")
+	return "", fmt.Errorf("%s: no hostname in the output", source)
 }
 
-// gitSSHOptions returns the options in the SSH command of git that can change
-// the host that ssh connects to, such as -F and -o HostName. GIT_SSH_COMMAND
-// comes before core.sshCommand, as for git. gk takes only these options and
-// does not run the command.
-func gitSSHOptions(ctx context.Context, runner git.Runner) ([]string, error) {
-	source := "GIT_SSH_COMMAND"
+// gitSSHCommand returns the command that runs ssh with args as git does, and
+// its name for an error. GIT_SSH_COMMAND comes before core.sshCommand, as for
+// git. From a plain command, gk takes the options that can change the host,
+// such as -F and -o HostName, and runs ssh itself. Only a shell can tell the
+// options of another command, such as one with $(...), so gk gives it to sh,
+// as git does for each fetch and push.
+func gitSSHCommand(ctx context.Context, runner git.Runner, args []string) (cmd *exec.Cmd, source string, err error) {
+	source = "GIT_SSH_COMMAND"
 	command, ok := os.LookupEnv(source)
 	if !ok {
 		source = "core.sshCommand"
 		out, _, err := runner.Run(ctx, "config", "--get", source)
 		if err != nil {
-			return nil, nil // not set
+			return exec.CommandContext(ctx, "ssh", args...), "ssh -G", nil // not set
 		}
 		command = strings.TrimSpace(string(out))
 	}
-	words, ok := splitShellWords(command)
-	if !ok {
-		if sshHostOptionInText.MatchString(command) {
-			return nil, fmt.Errorf("%s is not a plain command, so gk cannot read its -F or HostName option", source)
+	// git runs ssh in the top directory of the worktree.
+	top, _, topErr := runner.Run(ctx, "rev-parse", "--show-toplevel")
+	dir := strings.TrimRight(string(top), "\r\n")
+	words, plain := splitShellWords(command)
+	if !plain {
+		if topErr != nil {
+			dir = ""
 		}
-		return nil, nil
+		cmd = exec.CommandContext(ctx, "sh", append([]string{"-c", command + ` "$@"`, command}, args...)...)
+		cmd.Dir = dir
+		return cmd, source, nil
 	}
 	options := sshHostOptions(words)
 	for i := 0; i < len(options); i += 2 {
@@ -161,17 +166,13 @@ func gitSSHOptions(ctx context.Context, runner git.Runner) ([]string, error) {
 		if options[i] != "-F" || file == "none" || filepath.IsAbs(file) {
 			continue
 		}
-		// git runs ssh in the top directory of the worktree.
-		top, _, err := runner.Run(ctx, "rev-parse", "--show-toplevel")
-		if err != nil {
-			return nil, fmt.Errorf("%s has the relative file %q, and there is no worktree to read it from", source, file)
+		if topErr != nil {
+			return nil, source, fmt.Errorf("%s has the relative file %q, and there is no worktree to read it from", source, file)
 		}
-		options[i+1] = filepath.Join(strings.TrimRight(string(top), "\r\n"), file)
+		options[i+1] = filepath.Join(dir, file)
 	}
-	return options, nil
+	return exec.CommandContext(ctx, "ssh", append(options, args...)...), "ssh -G", nil
 }
-
-var sshHostOptionInText = regexp.MustCompile(`-F|(?i:hostname[ =])`)
 
 const (
 	// sshArgOptions are the options of ssh that take an argument.
@@ -245,7 +246,12 @@ func splitShellWords(s string) (words []string, ok bool) {
 			if m == nil {
 				return nil, false
 			}
-			b.WriteString(os.Getenv(m[1] + m[2]))
+			value := os.Getenv(m[1] + m[2])
+			// The shell splits it and expands its patterns.
+			if quote == 0 && strings.ContainsAny(value, " \t\n*?[") {
+				return nil, false
+			}
+			b.WriteString(value)
 			i += len(m[0]) - 1
 			inWord = true
 		case quote == '"':
@@ -256,15 +262,18 @@ func splitShellWords(s string) (words []string, ok bool) {
 			}
 		case c == '"' || c == '\'':
 			quote, inWord = c, true
-		case c == ' ' || c == '\t' || c == '\n':
+		case c == ' ' || c == '\t':
 			if inWord {
 				words = append(words, b.String())
 				b.Reset()
 				inWord = false
 			}
-		case strings.ContainsRune(";|&<>()*?[#", rune(c)):
+		case strings.ContainsRune(";|&<>()*?[#\n", rune(c)):
 			return nil, false
-		case c == '~' && !inWord && strings.HasPrefix(s[i:], "~/"):
+		case c == '~' && !inWord:
+			if !strings.HasPrefix(s[i:], "~/") {
+				return nil, false
+			}
 			b.WriteString(strings.TrimSuffix(expandHome("~/"), "/"))
 			inWord = true
 		default:

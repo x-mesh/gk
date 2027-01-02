@@ -381,8 +381,9 @@ func fastForwardLocalBase(ctx context.Context, runner git.Runner, base, remote s
 		return pre, pre, nil, nil
 	}
 	// Only ff if local base is strictly an ancestor of remote.
-	if _, _, err := runner.Run(ctx, "merge-base", "--is-ancestor", "refs/heads/"+base, upstream); err != nil {
-		return pre, pre, nil, nil
+	ff, err := git.IsAncestor(ctx, runner, "refs/heads/"+base, upstream)
+	if err != nil || !ff {
+		return pre, pre, nil, err
 	}
 	use, err := gitsafe.FindBranchUse(ctx, runner, base)
 	if err != nil || use != nil {
@@ -760,7 +761,11 @@ func syncOne(ctx context.Context, r git.Runner, branch, upstream string, isCurre
 	if equalRefs(ctx, r, branch, upstream) {
 		return syncReport{Branch: branch, Status: "up-to-date", Upstream: upstream, From: before, To: before}, nil
 	}
-	if _, _, err := r.Run(ctx, "merge-base", "--is-ancestor", branch, upstream); err != nil {
+	ff, err := git.IsAncestor(ctx, r, branch, upstream)
+	if err != nil {
+		return syncReport{}, fmt.Errorf("compare %s with %s: %w", branch, upstream, err)
+	}
+	if !ff {
 		return syncReport{}, &DivergedError{Code: 4, Branch: branch}
 	}
 	if isCurrent {

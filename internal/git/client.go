@@ -465,6 +465,21 @@ func (c *Client) UnsetBranchConfig(ctx context.Context, branch, key string) erro
 	return nil
 }
 
+// IsAncestor reports whether ancestor is reachable from descendant, which is
+// what a fast-forward needs. git answers "no" with exit code 1. Any other
+// failure, such as a missing object, is an error and says nothing about the
+// history.
+func IsAncestor(ctx context.Context, r Runner, ancestor, descendant string) (bool, error) {
+	_, _, err := r.Run(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
+	if err == nil {
+		return true, nil
+	}
+	if IsExitCode(err, 1) {
+		return false, nil
+	}
+	return false, err
+}
+
 // IsExitCode reports whether err is a *git.ExitError with the given code.
 // Used by GetBranchConfig/UnsetBranchConfig to distinguish "missing key"
 // (a normal state) from real failures. The runner wraps non-zero exits in

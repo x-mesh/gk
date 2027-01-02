@@ -169,11 +169,21 @@ func ffSyncBranch(ctx context.Context, runner git.Runner, w io.Writer, remote, b
 	// is not, the branch has one of two shapes that need opposite advice, so
 	// distinguish them rather than lumping both under "diverged" with a pull
 	// suggestion that does nothing for the ahead-only case.
-	if _, _, err := runner.Run(ctx, "merge-base", "--is-ancestor", oldSHA, newSHA); err != nil {
+	ff, err := git.IsAncestor(ctx, runner, oldSHA, newSHA)
+	ahead := false
+	if err == nil && !ff {
+		ahead, err = git.IsAncestor(ctx, runner, newSHA, oldSHA)
+	}
+	if err != nil {
+		printNote(w, fmt.Sprintf("base '%s' not synced — cannot compare it with %s: %v", branch, remoteRef, err))
+		outcome.Result = "error"
+		return outcome
+	}
+	if !ff {
 		// Remote tip is an ancestor of the local tip → the branch is strictly
 		// ahead: nothing to integrate, the commits simply are not pushed yet.
 		// The fix is push, not pull.
-		if _, _, rerr := runner.Run(ctx, "merge-base", "--is-ancestor", newSHA, oldSHA); rerr == nil {
+		if ahead {
 			summary := fmt.Sprintf("base '%s' ahead of %s — local commits not pushed", branch, remoteRef)
 			if n := countRevs(ctx, runner, newSHA+".."+oldSHA); n > 0 {
 				summary = fmt.Sprintf("base '%s' ahead of %s — %d commit%s not pushed", branch, remoteRef, n, plural(n))

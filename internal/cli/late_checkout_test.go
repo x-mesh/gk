@@ -64,7 +64,11 @@ func TestMainCheckedOutDuringMove(t *testing.T) {
 			advanceRemoteMain(t, upstream, downstream)
 			downstream.RunGit("fetch", "-q", "origin")
 			main := downstream.RunGit("rev-parse", "main")
-			path := filepath.Join(t.TempDir(), "wt")
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "wt")
 			got := run(beforeMove{&git.ExecRunner{Dir: downstream.Dir}, func() {
 				downstream.RunGit("worktree", "add", "-q", path, "main")
 			}, new(bool)})

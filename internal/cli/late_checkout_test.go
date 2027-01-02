@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,20 +124,27 @@ func TestSyncFetchStopsWhenMainAdvances(t *testing.T) {
 		t.Run(flag, func(t *testing.T) {
 			upstream, downstream := setupFeatureFromMain(t)
 			advanceRemoteMain(t, upstream, downstream)
-			head := downstream.RunGit("rev-parse", "HEAD")
+			readHead := func() string {
+				return downstream.RunGit("rev-parse", "--symbolic-full-name", "HEAD") + " " + downstream.RunGit("rev-parse", "HEAD")
+			}
+			head := readHead()
 			local := downstream.RunGit("commit-tree", "main^{tree}", "-p", "main", "-m", "local")
 
 			bin := t.TempDir()
-			script := fmt.Sprintf(`#!/bin/sh
+			done := filepath.Join(bin, "done")
+			t.Setenv("TEST_DONE", done)
+			t.Setenv("TEST_GIT", realGit)
+			t.Setenv("TEST_COMMIT", local)
+			script := `#!/bin/sh
 case " $* " in
 *" update-ref "*" refs/heads/main "*)
-	if [ ! -e '%[1]s/done' ]; then
-		: >'%[1]s/done'
-		'%[2]s' update-ref refs/heads/main %[3]s || exit 99
+	if [ ! -e "$TEST_DONE" ]; then
+		: >"$TEST_DONE"
+		"$TEST_GIT" update-ref refs/heads/main "$TEST_COMMIT" || exit 99
 	fi ;;
 esac
-exec '%[2]s' "$@"
-`, bin, realGit, local)
+exec "$TEST_GIT" "$@"
+`
 			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +152,7 @@ exec '%[2]s' "$@"
 
 			cmd, buf := buildSyncCmd(t, downstream.Dir, "--base", "main", flag)
 			err := cmd.Execute()
-			if _, serr := os.Stat(filepath.Join(bin, "done")); serr != nil {
+			if _, serr := os.Stat(done); serr != nil {
 				t.Fatalf("main was never moved: %v", serr)
 			}
 			if err == nil || !strings.Contains(err.Error(), "main") {
@@ -155,8 +161,8 @@ exec '%[2]s' "$@"
 			if tip := downstream.RunGit("rev-parse", "main"); tip != local {
 				t.Errorf("main = %s, want the local commit %s", tip, local)
 			}
-			if got := downstream.RunGit("rev-parse", "HEAD"); got != head {
-				t.Errorf("HEAD moved: %s -> %s", head, got)
+			if got := readHead(); got != head {
+				t.Errorf("HEAD = %s, want %s", got, head)
 			}
 		})
 	}

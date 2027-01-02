@@ -107,6 +107,11 @@ func TestFindContent_CapKeepsTheNewest(t *testing.T) {
 	}
 }
 
+// findFuture is past the date of any commit in a test repository. git reads
+// "tomorrow" as now, and a year it does not expect, such as 2999-01-01, as the
+// current year, so an ISO time is used.
+const findFuture = "2099-12-31T00:00:00Z"
+
 // --ref, --path, --author and --since narrow the split search as they narrow
 // one walk.
 func TestFindContent_NarrowingMatchesOneWalk(t *testing.T) {
@@ -121,7 +126,7 @@ func TestFindContent_NarrowingMatchesOneWalk(t *testing.T) {
 		{"path", findQuery{query: "needleTerm", path: "hit.txt"}, []string{"--all", "-GneedleTerm", "--", "hit.txt"}},
 		{"path dir", findQuery{query: "needleTerm", path: "dir"}, []string{"--all", "-GneedleTerm", "--", "dir"}},
 		{"author miss", findQuery{query: "needleTerm", author: "nobody-by-this-name"}, []string{"--all", "--author=nobody-by-this-name", "-GneedleTerm"}},
-		{"since tomorrow", findQuery{query: "needleTerm", since: "tomorrow"}, []string{"--all", "--since=tomorrow", "-GneedleTerm"}},
+		{"since", findQuery{query: "needleTerm", since: findFuture}, []string{"--all", "--since=" + findFuture, "-GneedleTerm"}},
 	}
 	for _, c := range cases {
 		want := strings.Fields(repo.RunGit(append([]string{"log", "--format=%H"}, c.args...)...))
@@ -145,15 +150,13 @@ func TestFindContent_UnknownRefIsAnError(t *testing.T) {
 // The comparisons above pass when both sides are whole, so the narrowing is
 // also checked by its count. The commits of a test repository carry the dates
 // that testutil gives them, so --since is checked only to narrow, with a date
-// past any of them. git reads "tomorrow" as now, and a year it does not
-// expect, such as 2999-01-01, as the current year, so an ISO time is used.
+// past any of them.
 func TestFindContent_SinceAndAuthorNarrow(t *testing.T) {
 	repo := contentRepo(t)
 	setFindContentSplit(t, 2, 4, 3)
 	all := len(contentHashes(t, repo, findQuery{query: "needleTerm"}))
-	const future = "2099-12-31T00:00:00Z"
-	if got := contentHashes(t, repo, findQuery{query: "needleTerm", since: future}); len(got) >= all {
-		t.Errorf("--since %s: %d commits of %d, want fewer", future, len(got), all)
+	if got := contentHashes(t, repo, findQuery{query: "needleTerm", since: findFuture}); len(got) >= all {
+		t.Errorf("--since %s: %d commits of %d, want fewer", findFuture, len(got), all)
 	}
 	if got := contentHashes(t, repo, findQuery{query: "needleTerm", author: "nobody-by-this-name"}); len(got) != 0 {
 		t.Errorf("--author of nobody: %d commits, want none", len(got))

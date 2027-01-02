@@ -4912,7 +4912,7 @@ An account that is not an org has no live checks. A repository with issues turne
 | `q` | Quit |
 
 If a refresh fails, the screen keeps the last data and shows the error and the time of the last success.
-If only the PRs or only the issues fail, the screen updates the other section. The failed section keeps its rows and shows its own error and time.
+If only the PRs or only the issues fail, the screen updates the other section. The failed section keeps its rows and shows its own error and time. The live checks still update these rows.
 If GitHub rate-limits the token, no refresh starts until the reset time.
 When the output is not a terminal, in agent mode, or with `--json`, gk dash prints one snapshot and stops.
 `--watch` on the command line without a terminal is an error.

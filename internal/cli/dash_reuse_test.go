@@ -141,9 +141,9 @@ func TestDashCache_RoundTripAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache.store(cache.encode(snap))
+	cache.store(cache.encode(snap, nil))
 	got, ok := cache.load(env.prefix, now.Add(time.Minute))
-	if !ok || len(got.PRs.Items) != len(snap.PRs.Items) || !got.FetchedAt.Equal(snap.FetchedAt) {
+	if !ok || len(got.Snapshot.PRs.Items) != len(snap.PRs.Items) || !got.Snapshot.FetchedAt.Equal(snap.FetchedAt) {
 		t.Fatalf("loaded %+v, %v", got, ok)
 	}
 	if fi, err := os.Stat(cache.path); err != nil || fi.Mode().Perm() != 0o600 {
@@ -157,7 +157,7 @@ func TestDashCache_RoundTripAndLimits(t *testing.T) {
 	}
 	failed := snap
 	failed.PRs.Error = "boom"
-	if cache.encode(failed) != nil {
+	if cache.encode(failed, nil) != nil {
 		t.Error("a failed read replaced the last whole snapshot")
 	}
 	if err := os.WriteFile(cache.path, []byte("{"), 0o600); err != nil {
@@ -178,7 +178,7 @@ func TestDashTUI_OpensWithTheSavedSnapshot(t *testing.T) {
 	cache := openDashCache(context.Background(), env)
 	m, clock := newTestDashTUI(t, true)
 	saved := dashSnapshot{Scope: env.prefix, FetchedAt: clock.now().Add(-time.Hour), Notes: []string{"from the last run"}}
-	cache.store(cache.encode(saved))
+	cache.store(cache.encode(saved, nil))
 
 	m.openSaved(cache, env.prefix)
 	m.Init()
@@ -195,7 +195,7 @@ func TestDashTUI_OpensWithTheSavedSnapshot(t *testing.T) {
 		t.Errorf("the saved snapshot outlived the first read:\n%s", m.View())
 	}
 	m.save()()
-	if got, ok := cache.load(env.prefix, clock.now()); !ok || !got.FetchedAt.Equal(clock.now()) {
+	if got, ok := cache.load(env.prefix, clock.now()); !ok || !got.Snapshot.FetchedAt.Equal(clock.now()) {
 		t.Errorf("the new snapshot was not saved: %+v, %v", got, ok)
 	}
 }
@@ -242,7 +242,7 @@ func TestDashTUI_SlowReadWaitsForTheFirstRead(t *testing.T) {
 		pending: note("pending"),
 		failed:  func(*dashSnapshot, error) {},
 	}}
-	cache.store(cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: clock.now().Add(-time.Hour), Notes: []string{"old notes"}}))
+	cache.store(cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: clock.now().Add(-time.Hour), Notes: []string{"old notes"}}, nil))
 	m.openSaved(cache, env.prefix)
 	m.Init()
 
@@ -260,11 +260,11 @@ func TestDashCache_AnOlderSaveDoesNotReplaceANewerOne(t *testing.T) {
 	env, _ := dashReuseEnv(t)
 	cache := openDashCache(context.Background(), env)
 	now := time.Now()
-	older := cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: now.Add(-time.Minute)})
-	newer := cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: now})
+	older := cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: now.Add(-time.Minute)}, nil)
+	newer := cache.encode(dashSnapshot{Scope: env.prefix, FetchedAt: now}, nil)
 	cache.store(newer)
 	cache.store(older)
-	if got, ok := cache.load(env.prefix, now); !ok || !got.FetchedAt.Equal(now) {
+	if got, ok := cache.load(env.prefix, now); !ok || !got.Snapshot.FetchedAt.Equal(now) {
 		t.Errorf("loaded %+v, %v, want the newer snapshot", got, ok)
 	}
 }

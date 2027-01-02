@@ -119,7 +119,10 @@ type dashTUI struct {
 
 	snap *dashSnapshot
 	// saved is on while snap is the snapshot of an earlier run.
-	saved      bool
+	saved bool
+	// savedIn has the lists of that snapshot, with the changes that the probe
+	// saw since. They stand in for m.in until the first read ends.
+	savedIn    *dashInputs
 	cache      *dashCache
 	memo       *dashMemo // nil when the reads keep no answers
 	lastOK     time.Time
@@ -183,7 +186,7 @@ func (m *dashTUI) startFetch() tea.Cmd {
 	m.seq++
 	m.inFlight = true
 	m.fetchFrom = m.now()
-	seq, ctx, fetch, read, shown := m.seq, m.ctx, m.fetch, m.read, m.in
+	seq, ctx, fetch, read, shown := m.seq, m.ctx, m.fetch, m.read, m.shownInputs()
 	return func() tea.Msg {
 		if read != nil {
 			snap, in, err := read(ctx, shown)
@@ -209,10 +212,19 @@ func (m *dashTUI) schedule(d time.Duration) tea.Cmd {
 // openSaved shows the snapshot of an earlier run until the first read ends.
 func (m *dashTUI) openSaved(cache *dashCache, scope string) {
 	m.cache = cache
-	if snap, ok := cache.load(scope, m.now()); ok {
-		m.snap, m.saved, m.lastOK = snap, true, snap.FetchedAt
+	if f, ok := cache.load(scope, m.now()); ok {
+		m.snap, m.saved, m.lastOK, m.savedIn = &f.Snapshot, true, f.Snapshot.FetchedAt, f.inputs()
 		m.render()
 	}
+}
+
+// shownInputs returns the lists on the screen: of this run, or else of the
+// saved snapshot. It is nil with neither.
+func (m *dashTUI) shownInputs() *dashInputs {
+	if m.in != nil {
+		return m.in
+	}
+	return m.savedIn
 }
 
 // save keeps the snapshot for the next start once every block is in it. The
@@ -222,7 +234,11 @@ func (m *dashTUI) save() tea.Cmd {
 	if m.cache == nil || m.snap == nil || m.saved || m.err != nil || m.inFlight || m.partInFlight() {
 		return nil
 	}
-	cache, entry := m.cache, m.cache.encode(*m.snap)
+	var lists *ghapi.DashResult
+	if m.in != nil {
+		lists = m.in.Res
+	}
+	cache, entry := m.cache, m.cache.encode(*m.snap, lists)
 	return func() tea.Msg {
 		cache.store(entry)
 		return nil
@@ -260,16 +276,13 @@ func (m *dashTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.limitUntil = rl.Reset
 			}
 		} else {
-			shown := m.in
+			shown := m.shownInputs()
 			m.in, m.localAt = msg.in, m.now()
 			if msg.in != nil {
 				in := *msg.in
 				// The kept lists are those on the screen now: a direct read can
 				// have changed them since this read started.
 				kept := in.keepUnread(shown)
-				if kept && m.saved {
-					in.Saved = m.snap
-				}
 				in, changed := m.withRecent(in)
 				if kept || changed {
 					m.in, msg.snap = &in, buildDashSnapshot(in)
@@ -642,12 +655,22 @@ func (m *dashTUI) startProbes() tea.Cmd {
 // startProbe starts one probe. Callers have checked that none is in flight.
 func (m *dashTUI) startProbe() tea.Cmd {
 	m.probing = true
-	var w dashWatch
-	if m.in != nil {
-		w = dashWatchOf(m.in.Res, m.now())
-	}
-	ctx, live := m.ctx, m.live
+	ctx, live, w := m.ctx, m.live, m.probeWatch()
 	return func() tea.Msg { return live.probe(ctx, w) }
+}
+
+// probeWatch lists what the next probe watches.
+func (m *dashTUI) probeWatch() dashWatch {
+	in := m.shownInputs()
+	if in == nil {
+		return dashWatch{}
+	}
+	w := dashWatchOf(in.Res, m.now())
+	if m.in == nil {
+		// The first read is on its way and has the checks of the heads.
+		w.heads = nil
+	}
+	return w
 }
 
 // probed takes the end of a probe: it shows the items that changed and asks
@@ -698,6 +721,9 @@ func (m *dashTUI) probed(msg dashProbeMsg) tea.Cmd {
 			if !m.headsCovered() {
 				cmds = append(cmds, m.fullWithin(0))
 			}
+		} else if m.savedIn != nil {
+			in, _ := applyDashItems(*m.savedIn, msg.items, true)
+			m.savedIn = &in
 		}
 	}
 	if needFull {

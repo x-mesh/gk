@@ -220,9 +220,6 @@ type dashInputs struct {
 	// from, zero without a good read. With an error in Res, they are older
 	// than Now.
 	PRsAt, IssuesAt time.Time
-	// Saved is the snapshot of an earlier run. It has the rows of a list that
-	// this run has not read yet.
-	Saved *dashSnapshot
 }
 
 // hasPRs says that Res has pull requests to show, of this read or kept.
@@ -251,7 +248,7 @@ func (in *dashInputs) keepUnread(prev *dashInputs) bool {
 		res.Unassigned, res.RepoIssues = prev.Res.Unassigned, prev.Res.RepoIssues
 		in.IssuesAt = prev.IssuesAt
 	}
-	in.Res, in.Saved = &res, prev.Saved
+	in.Res = &res
 	return true
 }
 
@@ -326,10 +323,6 @@ func buildPRSection(in dashInputs) dashPRSection {
 	sec := dashPRSection{Items: []dashPRRow{}}
 	res := in.Res
 	if res.PRErr != nil {
-		if !in.hasPRs() && in.Saved != nil {
-			sec = in.Saved.PRs
-			sec.KeptFrom = in.Saved.FetchedAt
-		}
 		sec.Error = res.PRErr.Error()
 		if !in.hasPRs() {
 			return sec
@@ -475,10 +468,6 @@ func buildIssueSection(in dashInputs) dashIssueSection {
 	sec := dashIssueSection{Items: []dashIssueRow{}}
 	res := in.Res
 	if res.IssueErr != nil {
-		if !in.hasIssues() && in.Saved != nil {
-			sec = in.Saved.Issues
-			sec.KeptFrom = in.Saved.FetchedAt
-		}
 		sec.Error = res.IssueErr.Error()
 		if !in.hasIssues() {
 			return sec

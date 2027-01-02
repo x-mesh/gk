@@ -89,13 +89,13 @@ func TestDashScreenKeepsTheRowsOfAFailedQuery(t *testing.T) {
 			for _, when := range []string{"failed read", "second failed read"} {
 				read()
 				check(when, true)
-				if wait := time.Until(m.nextAt); wait > m.interval {
-					t.Errorf("%s: next read in %s, want at most %s", when, wait, m.interval)
+				if wait := time.Until(m.nextAt); !m.scheduled || wait > m.interval || wait < m.interval/2 {
+					t.Errorf("%s: next read scheduled = %v in %s, want in %s", when, m.scheduled, wait, m.interval)
 				}
 				if !strings.Contains(m.View(), "last read "+since.Local().Format("15:04:05")) {
 					t.Errorf("%s: no time of the last good read:\n%s", when, m.View())
 				}
-				if (&dashCache{}).encode(*m.snap) != nil {
+				if (&dashCache{}).encode(*m.snap, m.in.Res) != nil {
 					t.Errorf("%s: saved as a whole snapshot", when)
 				}
 			}
@@ -153,7 +153,7 @@ func TestDashScreenKeepsTheSavedRowsOfAFailedQuery(t *testing.T) {
 	m, env, fail := dashPartScreen(t, "repo:o/r")
 	cache := openDashCache(context.Background(), env)
 	m.Update(m.startFetch()())
-	cache.store(cache.encode(*m.snap))
+	cache.store(cache.encode(*m.snap, m.in.Res))
 
 	for _, part := range []string{dashPRRead, dashIssueRead} {
 		m2 := newDashScreen(context.Background(), env, 15*time.Second, true)
@@ -166,8 +166,8 @@ func TestDashScreenKeepsTheSavedRowsOfAFailedQuery(t *testing.T) {
 			m2.Update(m2.startFetch()())
 			m2.show(*m2.in)
 			view := m2.View()
-			if !strings.Contains(view, "feat: a dashboard") || !strings.Contains(view, "track the dashboard") || !strings.Contains(view, "could not refresh: ") {
-				t.Errorf("%s: a row or the error is missing:\n%s", part, view)
+			if !strings.Contains(view, "feat: a dashboard") || !strings.Contains(view, "track the dashboard") || !strings.Contains(view, "could not refresh: ") || !strings.Contains(view, "ready to merge") {
+				t.Errorf("%s: a row, the forecast, or the error is missing:\n%s", part, view)
 			}
 		}
 	}
@@ -179,5 +179,92 @@ func TestDashScreenFailedQueryWithNoRowsToKeep(t *testing.T) {
 	m.Update(m.startFetch()())
 	if view := m.View(); !strings.Contains(view, "could not read: ") || strings.Contains(view, "none") || !strings.Contains(view, "track the dashboard") {
 		t.Errorf("view:\n%s", view)
+	}
+}
+
+// The rows of the last run take the direct reads of the probe too: one that
+// ends before the first read fails, and one that ends after it.
+func TestDashScreenUpdatesSavedRows(t *testing.T) {
+	m, env, fail := dashPartScreen(t, "repo:o/r")
+	cache := openDashCache(context.Background(), env)
+	m.cache = cache
+	m.Update(m.startFetch()())
+	for _, l := range []ghapi.DashPRList{m.in.Res.MyPRs, m.in.Res.ReviewPRs, m.in.Res.RepoOpen} {
+		for i := range l.Items {
+			l.Items[i].NodeID = "PR_7"
+		}
+	}
+	if len(m.probeWatch().heads) != 1 {
+		t.Fatal("the probe does not watch the head of the PR")
+	}
+	m.save()()
+	pr, issue := m.in.Res.RepoOpen.Items[0], m.in.Res.Assigned.Items[0]
+
+	open := func(t *testing.T, part string) *dashTUI {
+		m := newDashScreen(context.Background(), env, 15*time.Second, true)
+		t.Cleanup(m.cancel)
+		m.goLive(env, time.Second)
+		m.parts = nil
+		m.width, m.vp.Width, m.vp.Height = 160, 160, 60
+		m.openSaved(cache, env.prefix)
+		if !m.saved {
+			t.Fatal("the screen did not open with the saved rows")
+		}
+		fail.Store(part)
+		return m
+	}
+	for _, tc := range []struct {
+		name, part, row string
+		items           func(title, state string, at time.Time) *ghapi.DashItemsResult
+	}{
+		{"PR", dashPRRead, pr.Title, func(title, state string, at time.Time) *ghapi.DashItemsResult {
+			p := pr
+			p.Title, p.State, p.UpdatedAt = title, state, at
+			return &ghapi.DashItemsResult{Viewer: "me", PRs: []ghapi.DashPR{p}}
+		}},
+		{"issue", dashIssueRead, issue.Title, func(title, state string, at time.Time) *ghapi.DashItemsResult {
+			is := issue
+			is.Title, is.State, is.Assigned, is.UpdatedAt = title, state, []string{"me"}, at
+			return &ghapi.DashItemsResult{Viewer: "me", Issues: []ghapi.DashIssue{is}}
+		}},
+	} {
+		direct := func(m *dashTUI, title, state string) {
+			m.probing = true
+			m.Update(dashProbeMsg{at: m.now(), items: tc.items(title, state, m.now())})
+		}
+		t.Run(tc.name+" after the failed read", func(t *testing.T) {
+			m := open(t, tc.part)
+			m.Update(m.startFetch()())
+			if !strings.Contains(m.View(), tc.row) {
+				t.Fatalf("the saved row is missing:\n%s", m.View())
+			}
+			direct(m, "edited", "OPEN")
+			if view := m.View(); !strings.Contains(view, "edited") || strings.Contains(view, tc.row) || !strings.Contains(view, "could not refresh: ") {
+				t.Errorf("the direct read does not show:\n%s", view)
+			}
+			direct(m, "edited", "CLOSED")
+			if strings.Contains(m.View(), "edited") {
+				t.Errorf("the closed row stays:\n%s", m.View())
+			}
+			m.scheduled = false
+			m.Update(m.startFetch()())
+			if view := m.View(); strings.Contains(view, "edited") || strings.Contains(view, tc.row) {
+				t.Errorf("a second failed read took the row back:\n%s", view)
+			}
+		})
+		t.Run(tc.name+" before the failed read", func(t *testing.T) {
+			m := open(t, tc.part)
+			if w := m.probeWatch(); !w.shown[rowKey(pr.Repo, pr.Number)] || !w.shown[rowKey(issue.Repo, issue.Number)] || len(w.heads) != 0 {
+				t.Errorf("the probe watches %+v, want the saved rows and no heads", w)
+			}
+			direct(m, "edited", "OPEN")
+			if view := m.View(); !m.saved || !strings.Contains(view, tc.row) {
+				t.Errorf("the saved snapshot changed before the first read:\n%s", view)
+			}
+			m.Update(m.startFetch()())
+			if view := m.View(); !strings.Contains(view, "edited") || strings.Contains(view, tc.row) {
+				t.Errorf("the direct read does not show:\n%s", view)
+			}
+		})
 	}
 }

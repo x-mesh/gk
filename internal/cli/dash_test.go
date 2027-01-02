@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/x-mesh/gk/internal/git"
 	"github.com/x-mesh/gk/internal/testutil"
@@ -223,6 +224,11 @@ func TestDashCmdTable(t *testing.T) {
 	}
 	if c, ok := readGitHubCounts(context.Background(), &git.ExecRunner{Dir: r.Dir}, "o/r"); !ok || c.OpenPRs != 1 {
 		t.Errorf("counts cache = %+v, %v; want open_prs 1", c, ok)
+	}
+	// The screen can start from this result.
+	env := dashEnv{runner: &git.ExecRunner{Dir: r.Dir}, prefix: "repo:o/r"}
+	if f, ok := openDashCache(context.Background(), env).load(env.prefix, time.Now()); !ok || f.Lists == nil || len(f.Lists.RepoOpen.Items) != 1 {
+		t.Errorf("saved result = %+v, %v; want the lists of the read", f, ok)
 	}
 }
 

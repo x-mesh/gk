@@ -113,3 +113,51 @@ func TestCurrentRepoSlugReadsTheSSHConfigFileOfGit(t *testing.T) {
 		})
 	}
 }
+
+// ssh gets the user and the port of the URL, as from git: the config can have
+// another host for each.
+func TestCurrentRepoSlugReadsTheSSHConfigForTheUserAndThePort(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("no ssh")
+	}
+	r := testutil.NewRepo(t)
+	r.RunGit("remote", "add", "origin", "x")
+	file := filepath.Join(t.TempDir(), "cfg")
+	if err := os.WriteFile(file, []byte(`Match originalhost gk-test-user user gk-git
+  HostName github.com
+Match originalhost gk-test-port exec "test %p = 443"
+  HostName github.com
+Host gk-test-user gk-test-port
+  HostName gitlab.example
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", "ssh -F '"+file+"'")
+	for url, ok := range map[string]bool{
+		"gk-git@gk-test-user:o/r.git":          true,
+		"ssh://gk-git@gk-test-user/o/r.git":    true,
+		"ssh://gk-git:pw@gk-test-user/o/r.git": true,
+		"other@gk-test-user:o/r.git":           false,
+		"gk-test-user:o/r.git":                 false,
+		"ssh://git@gk-test-port:443/o/r.git":   true,
+		"ssh://gk-test-port:443/o/r.git":       true,
+		"ssh://git@gk-test-port:22/o/r.git":    false,
+		"git@gk-test-port:o/r.git":             false,
+	} {
+		r.RunGit("remote", "set-url", "origin", url)
+		_, _, err := currentRepoSlug(context.Background(), config.Config{}, &git.ExecRunner{Dir: r.Dir})
+		if (err == nil) != ok || (!ok && !strings.Contains(err.Error(), "is gitlab.example in the SSH config")) {
+			t.Errorf("%s: err = %v, want accepted = %v", url, err, ok)
+		}
+	}
+}
+
+// Without an answer from ssh, a name with github in it is good enough.
+func TestGitHubNameWithoutAnSSHAnswer(t *testing.T) {
+	r := testutil.NewRepo(t)
+	t.Setenv("GIT_SSH_COMMAND", "ssh -F /missing/cfg")
+	runner := &git.ExecRunner{Dir: r.Dir}
+	if err := checkGitHubRemote(context.Background(), runner, "git@github.com-work:o/r.git", "github.com-work"); err != nil {
+		t.Error(err)
+	}
+}

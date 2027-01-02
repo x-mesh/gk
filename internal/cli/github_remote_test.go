@@ -24,15 +24,20 @@ func fakeSSH(t *testing.T) (runs func() int) {
 	log := filepath.Join(dir, "log")
 	script := `#!/bin/sh
 echo run >> '` + log + `'
+port=22
+[ "$1" = -p ] && { port=$2; shift 2; }
 [ "$1 $2" = "-G --" ] || exit 9
-case "$3" in
+host=${3#*@}
+case "$host" in
 work) name=github.com ;;
 work443) name=ssh.github.com ;;
-lab) name=gitlab.com ;;
+lab | github-lab) name=gitlab.com ;;
+mirror) name=github.com-work ;;
+ghe) name=github.example.com ;;
 broken) echo "bad configuration option" >&2; exit 255 ;;
-*) name=$3 ;;
+*) name=$host ;;
 esac
-printf 'host %s\nuser git\nhostname %s\nport 22\n' "$3" "$name"
+printf 'host %s\nuser git\nhostname %s\nport %s\n' "$host" "$name" "$port"
 `
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -60,7 +65,13 @@ func TestCurrentRepoSlugReadsTheSSHAlias(t *testing.T) {
 		{"git@work443:o/r.git", "", 1},
 		{"git@github.com:o/r.git", "", 0},
 		{"github.com:o/r.git", "", 0},
-		{"git@github.com-work:o/r.git", "", 0},
+		{"ssh://git@ssh.github.com:443/o/r.git", "", 0},
+		{"git@github.com-work:o/r.git", "", 1},
+		{"git@github.example.com:o/r.git", "", 1},
+		{"git@ghe:o/r.git", "", 1},
+		{"git@github-lab:o/r.git", `"github-lab" is gitlab.com in the SSH config`, 1},
+		{"github-lab:o/r.git", `"github-lab" is gitlab.com in the SSH config`, 1},
+		{"git@mirror:o/r.git", `"mirror" is github.com-work in the SSH config`, 1},
 		{"https://github.com/o/r.git", "", 0},
 		{"git@lab:o/r.git", `"lab" is gitlab.com in the SSH config`, 1},
 		{"git@gitlab.com:o/r.git", `"gitlab.com" is not github.com`, 1},

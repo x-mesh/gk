@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,29 +24,68 @@ const sshConfigTimeout = 5 * time.Second
 
 // checkGitHubRemote returns nil when the remote URL with this host is on
 // GitHub, and else an error that says what the host is. The host of an SSH URL
-// can be an alias of the SSH config, as in git@work:o/r.git, so a name without
-// "github" is looked up there.
+// can be an alias of the SSH config with any name, as in git@work:o/r.git, so
+// ssh says which host it is.
 func checkGitHubRemote(ctx context.Context, runner git.Runner, url, host string) error {
-	if isGitHubHost(host) {
-		return nil
-	}
+	notGitHub := fmt.Errorf("host %q is not github.com", host)
 	if !isSSHURL(url) {
-		return fmt.Errorf("host %q is not github.com", host)
+		if isGitHubHost(host) {
+			return nil
+		}
+		return notGitHub
+	}
+	dest := sshDestinationOf(url)
+	if h := strings.ToLower(dest.host); h == "github.com" || h == "ssh.github.com" {
+		return nil
 	}
 	var name string
 	config, err := sshConfigFile(ctx, runner)
 	if err == nil {
-		name, err = sshHostName(ctx, config, host)
+		name, err = sshHostName(ctx, config, dest)
+	}
+	// Without an entry in the SSH config, or without an answer, the name in
+	// the URL is all there is to go by.
+	if (err != nil || strings.EqualFold(name, dest.host)) && isGitHubHost(dest.host) {
+		return nil
 	}
 	switch {
 	case err != nil:
-		return fmt.Errorf("host %q is not github.com, and the SSH config could not be read for it: %w", host, err)
-	case isGitHubHost(name):
+		return fmt.Errorf("%w, and the SSH config could not be read for it: %w", notGitHub, err)
+	case strings.EqualFold(name, dest.host):
+		return notGitHub
+	case isGitHubServer(name):
 		return nil
-	case strings.EqualFold(name, host):
-		return fmt.Errorf("host %q is not github.com", host)
 	}
-	return fmt.Errorf("host %q is %s in the SSH config, not github.com", host, name)
+	return fmt.Errorf("host %q is %s in the SSH config, not github.com", dest.host, name)
+}
+
+// isGitHubServer reports whether the real name of a host is github.com, one of
+// its subdomains, or a GitHub Enterprise name such as github.example.com. It
+// is stricter than isGitHubHost, which also takes an alias such as
+// github.com-work: that is no server name, because a top-level domain has no
+// hyphen.
+func isGitHubServer(name string) bool {
+	labels := strings.Split(strings.ToLower(name), ".")
+	return slices.Contains(labels, "github") && !strings.Contains(labels[len(labels)-1], "-")
+}
+
+// sshDestination is what git passes to ssh for a URL.
+type sshDestination struct{ user, host, port string }
+
+func sshDestinationOf(url string) (d sshDestination) {
+	if _, rest, ok := strings.Cut(url, "://"); ok {
+		d.host, _, _ = strings.Cut(rest, "/")
+	} else {
+		d.host, _, _ = strings.Cut(url, ":")
+	}
+	if at := strings.LastIndex(d.host, "@"); at >= 0 {
+		d.user, _, _ = strings.Cut(d.host[:at], ":") // without a password
+		d.host = d.host[at+1:]
+	}
+	if h, p, err := net.SplitHostPort(d.host); err == nil {
+		d.host, d.port = h, p
+	}
+	return d
 }
 
 func isSSHURL(url string) bool {
@@ -53,19 +93,25 @@ func isSSHURL(url string) bool {
 	return !ok || scheme == "ssh" || scheme == "git+ssh" || scheme == "ssh+git"
 }
 
-// sshHostName returns the HostName that the SSH config gives host, which is
-// host itself without an entry. config is the file to read, or "" for the
-// default ones. It opens no connection.
-func sshHostName(ctx context.Context, config, host string) (string, error) {
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
+// sshHostName returns the HostName that the SSH config gives dest, which is
+// its host without an entry. An entry can depend on the user and the port.
+// config is the file to read, or "" for the default ones. It opens no
+// connection.
+func sshHostName(ctx context.Context, config string, dest sshDestination) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sshConfigTimeout)
 	defer cancel()
-	args := []string{"-G", "--", host}
+	var args []string
 	if config != "" {
-		args = append([]string{"-F", config}, args...)
+		args = append(args, "-F", config)
 	}
+	if dest.port != "" {
+		args = append(args, "-p", dest.port)
+	}
+	target := dest.host
+	if dest.user != "" {
+		target = dest.user + "@" + target
+	}
+	args = append(args, "-G", "--", target)
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	// A child of ssh that keeps the pipes open must not hold the command.
 	cmd.WaitDelay = time.Second

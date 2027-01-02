@@ -251,7 +251,9 @@ func TestBuiltinNoConflict_NoUpstream(t *testing.T) {
 // Helper — build a preflight cobra command rooted at a test root
 // ---------------------------------------------------------------------------
 
-func buildPreflightCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildPreflightCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -291,7 +293,7 @@ func TestPreflightCmd_DryRun(t *testing.T) {
 	repo.WriteFile("a.txt", "hi")
 	repo.Commit("feat: bootstrap")
 
-	root, buf := buildPreflightCmd(repo.Dir, "--dry-run")
+	root, buf := buildPreflightCmd(t, repo.Dir, "--dry-run")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("expected no error in dry-run, got: %v\noutput: %s", err, buf.String())
 	}
@@ -317,7 +319,7 @@ func TestPreflightCmd_SkipsNamed(t *testing.T) {
 	repo.WriteFile("a.txt", "hi")
 	repo.Commit("feat: bootstrap")
 
-	root, buf := buildPreflightCmd(repo.Dir, "--dry-run", "--skip", "commit-lint")
+	root, buf := buildPreflightCmd(t, repo.Dir, "--dry-run", "--skip", "commit-lint")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("unexpected error: %v\noutput: %s", err, buf.String())
 	}
@@ -340,7 +342,7 @@ func TestPreflightCmd_StopsOnFailure(t *testing.T) {
 	// Commit with invalid type — commit-lint step will fail.
 	repo.Commit("badtype: should fail linting")
 
-	root, buf := buildPreflightCmd(repo.Dir)
+	root, buf := buildPreflightCmd(t, repo.Dir)
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected error when commit-lint fails, got nil\noutput: %s", buf.String())
@@ -366,7 +368,7 @@ func TestPreflightCmd_ContinueOnFailure(t *testing.T) {
 	// Invalid commit type — commit-lint will fail but we continue.
 	repo.Commit("badtype: should fail linting")
 
-	root, buf := buildPreflightCmd(repo.Dir, "--continue-on-failure")
+	root, buf := buildPreflightCmd(t, repo.Dir, "--continue-on-failure")
 	err := root.Execute()
 	// Should still return an error summarising failures.
 	if err == nil {

@@ -169,7 +169,7 @@ func TestRefresh_BranchInUse(t *testing.T) {
 			main := downstream.RunGit("rev-parse", "main")
 			status := wt.RunGit("status", "--porcelain")
 
-			root, buf := buildRefreshCmd(downstream.Dir, "main", "develop")
+			root, buf := buildRefreshCmd(t, downstream.Dir, "main", "develop")
 			if err := root.Execute(); err != nil {
 				t.Fatalf("refresh: %v\n%s", err, buf)
 			}

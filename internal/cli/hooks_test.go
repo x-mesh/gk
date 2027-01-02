@@ -194,7 +194,9 @@ func TestRemoveHook_RefusesForeign(t *testing.T) {
 // Integration — hooks install/uninstall via cobra
 // ---------------------------------------------------------------------------
 
-func buildHooksCmd(repoDir string, subcommand string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildHooksCmd(t *testing.T, repoDir string, subcommand string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -243,7 +245,7 @@ func TestHooksCmd_InstallAllThenUninstallAll(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildHooksCmd(repo.Dir, "install", "--all")
+	root, buf := buildHooksCmd(t, repo.Dir, "install", "--all")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("install: %v\n%s", err, buf.String())
 	}
@@ -259,7 +261,7 @@ func TestHooksCmd_InstallAllThenUninstallAll(t *testing.T) {
 		}
 	}
 
-	root2, buf2 := buildHooksCmd(repo.Dir, "uninstall", "--all")
+	root2, buf2 := buildHooksCmd(t, repo.Dir, "uninstall", "--all")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("uninstall: %v\n%s", err, buf2.String())
 	}
@@ -279,7 +281,7 @@ func TestHooksCmd_InstallNothingSelected(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildHooksCmd(repo.Dir, "install")
+	root, buf := buildHooksCmd(t, repo.Dir, "install")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected error when nothing selected\n%s", buf.String())
@@ -297,7 +299,7 @@ func TestHooksCmd_InstallSingle(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildHooksCmd(repo.Dir, "install", "--commit-msg")
+	root, buf := buildHooksCmd(t, repo.Dir, "install", "--commit-msg")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("err: %v\n%s", err, buf.String())
 	}

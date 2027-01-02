@@ -54,7 +54,9 @@ func TestParseWorktreePorcelain(t *testing.T) {
 }
 
 // buildWorktreeCmd wires a minimal cobra root with worktree for tests.
-func buildWorktreeCmd(repoDir string, sub string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildWorktreeCmd(t *testing.T, repoDir string, sub string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -106,13 +108,13 @@ func TestWorktree_AddListRemove(t *testing.T) {
 	wtPath := filepath.Join(t.TempDir(), "feature-wt")
 
 	// Add a worktree with a brand-new branch.
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", wtPath, "feat/wt")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "-b", wtPath, "feat/wt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add failed: %v\nout: %s", err, buf.String())
 	}
 
 	// List should now include both entries.
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "list")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "list")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
@@ -126,7 +128,7 @@ func TestWorktree_AddListRemove(t *testing.T) {
 	}
 
 	// Remove it.
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "remove", wtPath)
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "remove", wtPath)
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("worktree remove failed: %v\nout: %s", err, buf3.String())
 	}
@@ -145,7 +147,7 @@ func TestWorktreeCleanup_SquashMergedWorktree(t *testing.T) {
 	repo.Commit("base")
 
 	wtPath := filepath.Join(t.TempDir(), "sq-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", wtPath, "feat/sq")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "-b", wtPath, "feat/sq")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add failed: %v\nout: %s", err, buf.String())
 	}
@@ -169,7 +171,7 @@ func TestWorktreeCleanup_SquashMergedWorktree(t *testing.T) {
 
 	// Dry-run report: the worktree must be a candidate, reasoned as
 	// squash-merged (not skipped as unmerged).
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "cleanup", "--merged", "--json")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "cleanup", "--merged", "--json")
 	t.Cleanup(func() { flagJSON = false })
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree cleanup --merged failed: %v\nout: %s", err, buf2.String())
@@ -194,7 +196,7 @@ func TestWorktreeCleanup_SquashMergedWorktree(t *testing.T) {
 	// Apply: worktree removed AND branch deleted (the -D path — -d would
 	// refuse the non-ancestor).
 	flagJSON = false
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "cleanup", "--merged", "--yes", "--delete-branches")
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "cleanup", "--merged", "--yes", "--delete-branches")
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("worktree cleanup apply failed: %v\nout: %s", err, buf3.String())
 	}
@@ -252,7 +254,7 @@ func TestWorktreeCleanup_Global(t *testing.T) {
 	}
 
 	outside := t.TempDir()
-	root, buf := buildWorktreeCmd(outside, "cleanup", "--global", "--json")
+	root, buf := buildWorktreeCmd(t, outside, "cleanup", "--global", "--json")
 	t.Cleanup(func() { flagJSON = false })
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree cleanup --global failed: %v\nout: %s", err, buf.String())
@@ -287,7 +289,7 @@ func TestWorktreeCleanup_Global(t *testing.T) {
 	}
 
 	flagJSON = false
-	root2, buf2 := buildWorktreeCmd(outside, "cleanup", "--global", "--yes", "--delete-branches")
+	root2, buf2 := buildWorktreeCmd(t, outside, "cleanup", "--global", "--yes", "--delete-branches")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree cleanup --global apply failed: %v\nout: %s", err, buf2.String())
 	}
@@ -554,7 +556,7 @@ func TestWorktreeAdd_DryRunNoSideEffect(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "dry-wt")
 
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--dry-run", "-b", wtPath, "feat/dry")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--dry-run", "-b", wtPath, "feat/dry")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add --dry-run failed: %v\nout: %s", err, buf.String())
 	}
@@ -579,12 +581,12 @@ func TestWorktreeRemove_DryRunNoSideEffect(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "keep-wt")
 
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", wtPath, "feat/keep")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "-b", wtPath, "feat/keep")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add failed: %v\nout: %s", err, buf.String())
 	}
 
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "remove", "--dry-run", wtPath)
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "remove", "--dry-run", wtPath)
 	t.Cleanup(func() { flagDryRun = false })
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree remove --dry-run failed: %v\nout: %s", err, buf2.String())
@@ -607,14 +609,14 @@ func TestWorktreeRemove_DeinitSubmodules(t *testing.T) {
 	repo.Commit("add submodule")
 
 	wtPath := filepath.Join(t.TempDir(), "submodule-wt")
-	add, abuf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat/submodule-wt")
+	add, abuf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat/submodule-wt")
 	if err := add.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, abuf.String())
 	}
 	wt := testutil.Attach(t, wtPath)
 	wt.RunGit("-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive")
 
-	rm, rbuf := buildWorktreeCmd(repo.Dir, "remove", "--deinit-submodules", wtPath)
+	rm, rbuf := buildWorktreeCmd(t, repo.Dir, "remove", "--deinit-submodules", wtPath)
 	if err := rm.Execute(); err != nil {
 		t.Fatalf("remove submodule worktree: %v\n%s", err, rbuf.String())
 	}
@@ -635,7 +637,7 @@ func TestWorktreeAdd_DryRunJSONEnvelope(t *testing.T) {
 	flagAgent = true
 	t.Cleanup(func() { flagAgent = false })
 
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--json", "--dry-run", "-b", wtPath, "feat/dj")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--json", "--dry-run", "-b", wtPath, "feat/dj")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add --json --dry-run failed: %v\nout: %s", err, buf.String())
 	}
@@ -667,7 +669,7 @@ func TestWorktreeAdd_JSON(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "json-wt")
 
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--json", "--no-init", "-b", wtPath, "feat/js")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--json", "--no-init", "-b", wtPath, "feat/js")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add --json failed: %v\nout: %s", err, buf.String())
 	}
@@ -682,7 +684,7 @@ func TestWorktreeAdd_JSON(t *testing.T) {
 		t.Fatalf("add did not create worktree at %s: %v", wtPath, err)
 	}
 	// Remove it so the temp repo tears down cleanly.
-	rm, rbuf := buildWorktreeCmd(repo.Dir, "remove", wtPath)
+	rm, rbuf := buildWorktreeCmd(t, repo.Dir, "remove", wtPath)
 	if err := rm.Execute(); err != nil {
 		t.Fatalf("remove failed: %v\nout: %s", err, rbuf.String())
 	}
@@ -702,7 +704,7 @@ func TestWorktreeAdd_DetachedHonorsRequestedRef(t *testing.T) {
 	}
 
 	wtPath := filepath.Join(t.TempDir(), "detached-tag")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--json", "--no-init", "--detach", wtPath, "v1.2.3")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--json", "--no-init", "--detach", wtPath, "v1.2.3")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("detached add failed: %v\nout: %s", err, buf.String())
 	}
@@ -732,7 +734,7 @@ func TestWorktreeAdd_RemoteOnlyBranchTracksIt(t *testing.T) {
 	repo.RunGit("reset", "--hard", "HEAD~1")
 
 	wtPath := filepath.Join(t.TempDir(), "remote-only")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--json", "--no-init", wtPath, "fix/r")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--json", "--no-init", wtPath, "fix/r")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add failed: %v\nout: %s", err, buf.String())
 	}
@@ -768,7 +770,7 @@ func TestWorktreeAdd_RemoteBranchOnTwoRemotes(t *testing.T) {
 	repo.RunGit("reset", "--hard", "HEAD~1")
 
 	wtPath := filepath.Join(t.TempDir(), "two-remotes")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", wtPath, "fix/r")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", wtPath, "fix/r")
 	err := root.Execute()
 	if err == nil || codeFrom(err) != "worktree-ref-not-found" || !strings.Contains(err.Error(), "fork/fix/r") {
 		t.Fatalf("err = %v (code %q), want a blocked add naming both remotes\nout: %s", err, codeFrom(err), buf.String())
@@ -778,7 +780,7 @@ func TestWorktreeAdd_RemoteBranchOnTwoRemotes(t *testing.T) {
 	}
 
 	repo.RunGit("config", "checkout.defaultRemote", "origin")
-	root, buf = buildWorktreeCmd(repo.Dir, "add", "--json", "--no-init", wtPath, "fix/r")
+	root, buf = buildWorktreeCmd(t, repo.Dir, "add", "--json", "--no-init", wtPath, "fix/r")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add with checkout.defaultRemote failed: %v\nout: %s", err, buf.String())
 	}
@@ -813,7 +815,7 @@ func TestWorktreeList_JSONEnriched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, buf := buildWorktreeCmd(repo.Dir, "list", "--json")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "list", "--json")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("list --json: %v\nout: %s", err, buf.String())
 	}
@@ -867,7 +869,7 @@ func TestWorktreeList_TextExplainsDirty(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo.Dir, "scratch.txt"), []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root, buf := buildWorktreeCmd(repo.Dir, "list")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "list")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("list: %v\nout: %s", err, buf.String())
 	}
@@ -910,7 +912,7 @@ func TestWorktreeList_OneStatusScanPerWorktree(t *testing.T) {
 	}
 
 	counter := newGitCallCounter(t)
-	root, buf := buildWorktreeCmd(repo.Dir, "list", "--json")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "list", "--json")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("list --json: %v\nout: %s", err, buf.String())
 	}
@@ -938,7 +940,7 @@ func TestWorktreeList_OneStatusScanPerWorktree(t *testing.T) {
 
 	flagJSON = false
 	counter.reset()
-	root, buf = buildWorktreeCmd(repo.Dir, "list")
+	root, buf = buildWorktreeCmd(t, repo.Dir, "list")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("list: %v\nout: %s", err, buf.String())
 	}
@@ -980,7 +982,7 @@ func TestWorktreeRun_CreatesRunsCleansUp(t *testing.T) {
 	// Keep the managed worktree base inside the test sandbox.
 	t.Setenv("GK_WORKTREE_BASE", filepath.Join(t.TempDir(), "wtbase"))
 
-	root, buf := buildWorktreeCmd(repo.Dir, "run", "--json", "iso-task", "--cleanup", "--no-init", "--", "true")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "run", "--json", "iso-task", "--cleanup", "--no-init", "--", "true")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree run: %v\nout: %s", err, buf.String())
 	}
@@ -1007,7 +1009,7 @@ func TestWorktreeAcquire_CreatesInitializesAndReuses(t *testing.T) {
 	t.Setenv("GK_WORKTREE_BASE", filepath.Join(t.TempDir(), "wtbase"))
 	repo.WriteFile(".gk.yaml", "worktree:\n  init:\n    run:\n      - touch INIT_RAN\n")
 
-	root, buf := buildWorktreeCmd(repo.Dir, "acquire", "--json", "agent-task")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "acquire", "--json", "agent-task")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree acquire: %v\nout: %s", err, buf.String())
 	}
@@ -1022,7 +1024,7 @@ func TestWorktreeAcquire_CreatesInitializesAndReuses(t *testing.T) {
 		t.Fatalf("acquire did not run worktree.init in %s: %v", first.Path, err)
 	}
 
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "acquire", "--json", "agent-task")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "acquire", "--json", "agent-task")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree acquire reuse: %v\nout: %s", err, buf2.String())
 	}
@@ -1041,13 +1043,13 @@ func TestWorktreeCleanup_DryRunAndApply(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "done-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "done")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "done")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add: %v\nout: %s", err, buf.String())
 	}
 	startCleanupBranch(t, wtPath)
 
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "cleanup", "--json", "--delete-branches")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "cleanup", "--json", "--delete-branches")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree cleanup dry-run: %v\nout: %s", err, buf2.String())
 	}
@@ -1062,7 +1064,7 @@ func TestWorktreeCleanup_DryRunAndApply(t *testing.T) {
 		t.Fatalf("dry-run removed worktree: %v", err)
 	}
 
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "cleanup", "--json", "--delete-branches", "-y")
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "cleanup", "--json", "--delete-branches", "-y")
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("worktree cleanup apply: %v\nout: %s", err, buf3.String())
 	}
@@ -1182,7 +1184,7 @@ func TestCleanupFinishedWorktree_RemovesLinkedAndRefusesMain(t *testing.T) {
 	}
 
 	wtPath := filepath.Join(t.TempDir(), "finish-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat-finish")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat-finish")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add: %v\nout: %s", err, buf.String())
 	}
@@ -1211,7 +1213,7 @@ func TestWorktreeCleanup_SkipsDirtyAndUnmerged(t *testing.T) {
 
 	// Dirty: a modified tracked file must keep the worktree out of candidates.
 	dirtyPath := filepath.Join(t.TempDir(), "dirty-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", dirtyPath, "dirty-wt")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", dirtyPath, "dirty-wt")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add dirty worktree: %v\nout: %s", err, buf.String())
 	}
@@ -1225,12 +1227,12 @@ func TestWorktreeCleanup_SkipsDirtyAndUnmerged(t *testing.T) {
 	repo.Commit("ahead commit")
 	repo.Checkout("main")
 	aheadPath := filepath.Join(t.TempDir(), "ahead-wt")
-	rootA, bufA := buildWorktreeCmd(repo.Dir, "add", "--no-init", aheadPath, "ahead")
+	rootA, bufA := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", aheadPath, "ahead")
 	if err := rootA.Execute(); err != nil {
 		t.Fatalf("add ahead worktree: %v\nout: %s", err, bufA.String())
 	}
 
-	rootC, bufC := buildWorktreeCmd(repo.Dir, "cleanup", "--json")
+	rootC, bufC := buildWorktreeCmd(t, repo.Dir, "cleanup", "--json")
 	if err := rootC.Execute(); err != nil {
 		t.Fatalf("cleanup: %v\nout: %s", err, bufC.String())
 	}
@@ -1264,7 +1266,7 @@ func TestWorktreeCleanup_PrunesGoneDirectoryKeepsBranch(t *testing.T) {
 	repo.Commit("unmerged commit")
 	repo.Checkout("main")
 	gonePath := filepath.Join(t.TempDir(), "gone-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", gonePath, "gone")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", gonePath, "gone")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add worktree: %v\nout: %s", err, buf.String())
 	}
@@ -1298,7 +1300,7 @@ func TestWorktreeList_SingleScanKeepsPreload(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 	counter := newGitCallCounter(t)
-	root, buf := buildWorktreeCmd(repo.Dir, "list")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "list")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree list: %v\nout: %s", err, buf.String())
 	}
@@ -1372,12 +1374,12 @@ func TestWorktreeList_MarksRemovableAndRepeatsSummary(t *testing.T) {
 	repo.WriteFile("ahead.txt", "x\n")
 	repo.Commit("ahead commit")
 	repo.Checkout("main")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", filepath.Join(t.TempDir(), "ahead-wt"), "ahead")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", filepath.Join(t.TempDir(), "ahead-wt"), "ahead")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add ahead worktree: %v\nout: %s", err, buf.String())
 	}
 
-	rootL, bufL := buildWorktreeCmd(repo.Dir, "list")
+	rootL, bufL := buildWorktreeCmd(t, repo.Dir, "list")
 	if err := rootL.Execute(); err != nil {
 		t.Fatalf("worktree list: %v\nout: %s", err, bufL.String())
 	}
@@ -1416,12 +1418,12 @@ func TestWorktreeList_NoFooterWithoutRemovable(t *testing.T) {
 	repo.WriteFile("ahead.txt", "x\n")
 	repo.Commit("ahead commit")
 	repo.Checkout("main")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", filepath.Join(t.TempDir(), "ahead-wt"), "ahead")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", filepath.Join(t.TempDir(), "ahead-wt"), "ahead")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add ahead worktree: %v\nout: %s", err, buf.String())
 	}
 
-	rootL, bufL := buildWorktreeCmd(repo.Dir, "list")
+	rootL, bufL := buildWorktreeCmd(t, repo.Dir, "list")
 	if err := rootL.Execute(); err != nil {
 		t.Fatalf("worktree list: %v\nout: %s", err, bufL.String())
 	}
@@ -1441,11 +1443,11 @@ func TestWorktreeCleanup_SkipsProtected(t *testing.T) {
 	repo.WriteFile(".gk.yaml", "branch:\n  protected:\n    - release\n")
 
 	relPath := filepath.Join(t.TempDir(), "release-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", relPath, "release")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", relPath, "release")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add release worktree: %v\nout: %s", err, buf.String())
 	}
-	rootC, bufC := buildWorktreeCmd(repo.Dir, "cleanup", "--json")
+	rootC, bufC := buildWorktreeCmd(t, repo.Dir, "cleanup", "--json")
 	if err := rootC.Execute(); err != nil {
 		t.Fatalf("cleanup: %v\nout: %s", err, bufC.String())
 	}
@@ -1470,7 +1472,7 @@ func TestWorktreeFinish_FullFlowWithFakeChild(t *testing.T) {
 	runner := &git.ExecRunner{Dir: repo.Dir}
 
 	wtPath := filepath.Join(t.TempDir(), "feat-wt")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "--no-init", "-b", wtPath, "feat-x")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "--no-init", "-b", wtPath, "feat-x")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add: %v\nout: %s", err, buf.String())
 	}
@@ -1484,7 +1486,7 @@ func TestWorktreeFinish_FullFlowWithFakeChild(t *testing.T) {
 	t.Cleanup(func() { landRunChild = prev })
 
 	// finish operates on the CURRENT worktree, so point --repo at the linked tree.
-	fin, finBuf := buildWorktreeCmd(wtPath, "finish", "--json", "--cleanup", "--delete-branch")
+	fin, finBuf := buildWorktreeCmd(t, wtPath, "finish", "--json", "--cleanup", "--delete-branch")
 	if err := fin.Execute(); err != nil {
 		t.Fatalf("worktree finish: %v\nout: %s", err, finBuf.String())
 	}
@@ -1526,7 +1528,7 @@ func TestWorktreeCleanup_SkipsLockedLiveAndStale(t *testing.T) {
 	repo.RunGit("worktree", "add", stalePath, "-b", "stale")
 	repo.RunGit("worktree", "lock", "--reason", "claude agent (pid 999999)", stalePath)
 
-	root, buf := buildWorktreeCmd(repo.Dir, "cleanup", "--json")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "cleanup", "--json")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("cleanup: %v\nout: %s", err, buf.String())
 	}
@@ -1550,12 +1552,12 @@ func TestWorktreeFinish_ValidationAndDryRun(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 
-	root, buf := buildWorktreeCmd(repo.Dir, "finish", "--delete-branch")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "finish", "--delete-branch")
 	if err := root.Execute(); err == nil {
 		t.Fatalf("expected error for --delete-branch without --cleanup; out: %s", buf.String())
 	}
 
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "finish", "--json", "--dry-run")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "finish", "--json", "--dry-run")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("finish dry-run: %v\nout: %s", err, buf2.String())
 	}
@@ -1579,7 +1581,7 @@ func TestWorktreeRun_InitDefaultAndExplicit(t *testing.T) {
 	t.Setenv("GK_WORKTREE_BASE", filepath.Join(t.TempDir(), "wtbase"))
 	repo.WriteFile(".gk.yaml", "worktree:\n  init:\n    run:\n      - touch INIT_RAN\n")
 
-	root, buf := buildWorktreeCmd(repo.Dir, "run", "--json", "no-init-task", "--", "true")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "run", "--json", "no-init-task", "--", "true")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("run no-init: %v\nout: %s", err, buf.String())
 	}
@@ -1594,7 +1596,7 @@ func TestWorktreeRun_InitDefaultAndExplicit(t *testing.T) {
 		t.Fatalf("run without --init still bootstrapped (stat err=%v)", err)
 	}
 
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "run", "--json", "--init", "init-task", "--", "true")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "run", "--json", "--init", "init-task", "--", "true")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("run --init: %v\nout: %s", err, buf2.String())
 	}
@@ -1614,7 +1616,7 @@ func TestWorktreeRun_InitDefaultAndExplicit(t *testing.T) {
 	if err := os.Remove(initFile); err != nil {
 		t.Fatalf("remove init marker: %v", err)
 	}
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "run", "--json", "--init", "init-task", "--", "true")
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "run", "--json", "--init", "init-task", "--", "true")
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("run --init reuse: %v\nout: %s", err, buf3.String())
 	}
@@ -1632,6 +1634,7 @@ func TestWorktreeRun_InitDefaultAndExplicit(t *testing.T) {
 
 // TestWorktree_ListJSON exercises JSON output parsing.
 func TestWorktree_ListJSON(t *testing.T) {
+	restoreGlobalFlags(t)
 	if testing.Short() {
 		t.Skip("integration test skipped in short mode")
 	}
@@ -1674,7 +1677,7 @@ func TestWorktree_AddNewRequiresBranch(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "wt")
-	root, _ := buildWorktreeCmd(repo.Dir, "add", "-b", wtPath)
+	root, _ := buildWorktreeCmd(t, repo.Dir, "add", "-b", wtPath)
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error when -b given without branch name")
@@ -1954,7 +1957,7 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 	repo.RunGit("update-ref", "refs/remotes/origin/fix/short", head)
 
 	feat := filepath.Join(t.TempDir(), "feat")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "origin/develop", "--no-init", feat, "feat/x")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "-b", "--from", "origin/develop", "--no-init", feat, "feat/x")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("add failed: %v\nout: %s", err, buf.String())
 	}
@@ -1963,7 +1966,7 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 	}
 
 	same := filepath.Join(t.TempDir(), "same")
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "origin/fix/same", "--no-init", same, "fix/same")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "add", "-b", "--from", "origin/fix/same", "--no-init", same, "fix/same")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("add same-name failed: %v\nout: %s", err, buf2.String())
 	}
@@ -1973,7 +1976,7 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 
 	// `remotes/<remote>/<branch>` names the same ref as `<remote>/<branch>`.
 	short := filepath.Join(t.TempDir(), "short")
-	root5, buf5 := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "remotes/origin/fix/short", "--no-init", short, "fix/short")
+	root5, buf5 := buildWorktreeCmd(t, repo.Dir, "add", "-b", "--from", "remotes/origin/fix/short", "--no-init", short, "fix/short")
 	if err := root5.Execute(); err != nil {
 		t.Fatalf("add remotes/ form failed: %v\nout: %s", err, buf5.String())
 	}
@@ -1983,7 +1986,7 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 
 	// A base whose name only ends in the branch name is still a base.
 	suffix := filepath.Join(t.TempDir(), "suffix")
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "origin/feat/same", "--no-init", suffix, "same")
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "add", "-b", "--from", "origin/feat/same", "--no-init", suffix, "same")
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("add suffix failed: %v\nout: %s", err, buf3.String())
 	}
@@ -1992,7 +1995,7 @@ func TestWorktreeAdd_NewBranchFromRemoteBaseHasNoUpstream(t *testing.T) {
 	}
 
 	t.Setenv("GK_WORKTREE_BASE", filepath.Join(t.TempDir(), "wtbase"))
-	root4, buf4 := buildWorktreeCmd(repo.Dir, "run", "--json", "--from", "origin/develop", "--no-init", "run-task", "--", "true")
+	root4, buf4 := buildWorktreeCmd(t, repo.Dir, "run", "--json", "--from", "origin/develop", "--no-init", "run-task", "--", "true")
 	if err := root4.Execute(); err != nil {
 		t.Fatalf("worktree run failed: %v\nout: %s", err, buf4.String())
 	}
@@ -2015,7 +2018,7 @@ func TestWorktreeAdd_RecordsParent(t *testing.T) {
 
 	// -b without --from → parent = current branch (develop).
 	wiz := filepath.Join(t.TempDir(), "wiz")
-	root, buf := buildWorktreeCmd(repo.Dir, "add", "-b", wiz, "feat/wiz")
+	root, buf := buildWorktreeCmd(t, repo.Dir, "add", "-b", wiz, "feat/wiz")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("worktree add failed: %v\nout: %s", err, buf.String())
 	}
@@ -2025,7 +2028,7 @@ func TestWorktreeAdd_RecordsParent(t *testing.T) {
 
 	// --from main → parent = main.
 	fromMain := filepath.Join(t.TempDir(), "from-main")
-	root2, buf2 := buildWorktreeCmd(repo.Dir, "add", "-b", "--from", "main", fromMain, "feat/from-main")
+	root2, buf2 := buildWorktreeCmd(t, repo.Dir, "add", "-b", "--from", "main", fromMain, "feat/from-main")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("worktree add --from failed: %v\nout: %s", err, buf2.String())
 	}
@@ -2035,7 +2038,7 @@ func TestWorktreeAdd_RecordsParent(t *testing.T) {
 
 	// Auto-created branch (no -b, basename) → parent = current branch.
 	auto := filepath.Join(t.TempDir(), "auto-br")
-	root3, buf3 := buildWorktreeCmd(repo.Dir, "add", auto)
+	root3, buf3 := buildWorktreeCmd(t, repo.Dir, "add", auto)
 	if err := root3.Execute(); err != nil {
 		t.Fatalf("worktree add auto failed: %v\nout: %s", err, buf3.String())
 	}
@@ -2045,7 +2048,7 @@ func TestWorktreeAdd_RecordsParent(t *testing.T) {
 
 	// Checking out an existing branch creates nothing → records nothing.
 	existing := filepath.Join(t.TempDir(), "existing")
-	root4, buf4 := buildWorktreeCmd(repo.Dir, "add", existing, "main")
+	root4, buf4 := buildWorktreeCmd(t, repo.Dir, "add", existing, "main")
 	if err := root4.Execute(); err != nil {
 		t.Fatalf("worktree add existing failed: %v\nout: %s", err, buf4.String())
 	}
@@ -2814,7 +2817,7 @@ func TestWorktreeCleanup_OutsideRepoFallsBackToGlobal(t *testing.T) {
 	outside := t.TempDir()
 	// The helper passes --repo, which names a repository; cwd-style runs
 	// leave it unset, so drop it and let the flag default carry the dir.
-	root, buf := buildWorktreeCmd(outside, "cleanup", "--json")
+	root, buf := buildWorktreeCmd(t, outside, "cleanup", "--json")
 	root.SetArgs([]string{"worktree", "cleanup", "--json"})
 	t.Cleanup(func() { flagJSON = false })
 	if err := root.Execute(); err != nil {
@@ -2832,7 +2835,7 @@ func TestWorktreeCleanup_OutsideRepoFallsBackToGlobal(t *testing.T) {
 	}
 
 	flagJSON = false
-	root2, buf2 := buildWorktreeCmd(outside, "cleanup", "--yes")
+	root2, buf2 := buildWorktreeCmd(t, outside, "cleanup", "--yes")
 	root2.SetArgs([]string{"worktree", "cleanup", "--yes"})
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("cleanup -y outside a repo failed: %v\nout: %s", err, buf2.String())
@@ -2872,7 +2875,7 @@ func TestWorktreeCleanup_ExplicitBadRepoDoesNotFallBack(t *testing.T) {
 	startCleanupBranch(t, done)
 
 	outside := t.TempDir()
-	root, buf := buildWorktreeCmd(outside, "cleanup", "--yes", "--repo", outside)
+	root, buf := buildWorktreeCmd(t, outside, "cleanup", "--yes", "--repo", outside)
 	if err := root.Execute(); err == nil || !isNotAGitRepoError(err) {
 		t.Fatalf("cleanup --repo <not a repo> -y: err = %v, want the not-a-repository error\nout: %s", err, buf.String())
 	}
@@ -2881,7 +2884,7 @@ func TestWorktreeCleanup_ExplicitBadRepoDoesNotFallBack(t *testing.T) {
 	}
 
 	t.Setenv("GIT_DIR", filepath.Join(outside, "missing.git"))
-	root2, buf2 := buildWorktreeCmd(outside, "cleanup", "--yes")
+	root2, buf2 := buildWorktreeCmd(t, outside, "cleanup", "--yes")
 	root2.SetArgs([]string{"worktree", "cleanup", "--yes"})
 	if err := root2.Execute(); err == nil || !isNotAGitRepoError(err) {
 		t.Fatalf("cleanup -y with a bad GIT_DIR: err = %v, want the not-a-repository error\nout: %s", err, buf2.String())

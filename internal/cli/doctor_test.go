@@ -197,7 +197,9 @@ func TestCheckEditor_Unset(t *testing.T) {
 // Integration — full doctor command
 // ---------------------------------------------------------------------------
 
-func buildDoctorCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildDoctorCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	flagVerbose = false
 	flagDryRun = false
 	flagJSON = false
@@ -236,7 +238,7 @@ func TestDoctorCmd_Runs(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildDoctorCmd(repo.Dir)
+	root, buf := buildDoctorCmd(t, repo.Dir)
 	_ = root.Execute() // ignore exit — may PASS or 1 FAIL depending on host
 
 	out := buf.String()
@@ -264,7 +266,7 @@ func TestDoctorCmd_AIAliasShowsAIRows(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildDoctorCmd(repo.Dir, "--ai")
+	root, buf := buildDoctorCmd(t, repo.Dir, "--ai")
 	_ = root.Execute() // ignore exit — host-specific FAIL rows are unrelated
 
 	out := buf.String()
@@ -418,7 +420,7 @@ func TestDoctorCmd_JSON(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildDoctorCmd(repo.Dir, "--json")
+	root, buf := buildDoctorCmd(t, repo.Dir, "--json")
 	_ = root.Execute()
 
 	var checks []doctorCheck

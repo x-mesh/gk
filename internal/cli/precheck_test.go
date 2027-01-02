@@ -186,7 +186,9 @@ func TestScanMergeConflicts_Conflict(t *testing.T) {
 // Integration — gk precheck cobra command
 // ---------------------------------------------------------------------------
 
-func buildPrecheckCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildPrecheckCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -225,7 +227,7 @@ func TestPrecheckCmd_CleanTarget(t *testing.T) {
 	repo.Commit("feat: add b")
 	repo.Checkout("main")
 
-	root, buf := buildPrecheckCmd(repo.Dir, "feature")
+	root, buf := buildPrecheckCmd(t, repo.Dir, "feature")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("expected clean merge, got err: %v\noutput: %s", err, buf.String())
 	}
@@ -249,7 +251,7 @@ func TestPrecheckCmd_ConflictingTarget(t *testing.T) {
 	repo.WriteFile("a.txt", "main\n")
 	repo.Commit("chore: main edit")
 
-	root, buf := buildPrecheckCmd(repo.Dir, "feature")
+	root, buf := buildPrecheckCmd(t, repo.Dir, "feature")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected ConflictError, got nil\noutput: %s", buf.String())
@@ -284,7 +286,7 @@ func TestPrecheckCmd_JSON(t *testing.T) {
 	repo.WriteFile("a.txt", "main\n")
 	repo.Commit("chore: edit")
 
-	root, buf := buildPrecheckCmd(repo.Dir, "feature", "--json")
+	root, buf := buildPrecheckCmd(t, repo.Dir, "feature", "--json")
 	err := root.Execute()
 	// Conflicts exist, so a ConflictError is expected — but JSON still printed.
 	var ce *ConflictError
@@ -315,7 +317,7 @@ func TestPrecheckCmd_UnknownTarget(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, buf := buildPrecheckCmd(repo.Dir, "does-not-exist")
+	root, buf := buildPrecheckCmd(t, repo.Dir, "does-not-exist")
 	err := root.Execute()
 	if err == nil {
 		t.Fatalf("expected error for unknown target, got nil\noutput: %s", buf.String())
@@ -333,7 +335,7 @@ func TestPrecheckCmd_RejectsDashPrefix(t *testing.T) {
 	repo.WriteFile("a.txt", "hi\n")
 	repo.Commit("init")
 
-	root, _ := buildPrecheckCmd(repo.Dir, "--", "-rm")
+	root, _ := buildPrecheckCmd(t, repo.Dir, "--", "-rm")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected guardRef to reject -rm")
@@ -363,7 +365,7 @@ func TestPrecheckCmd_ExplicitBase(t *testing.T) {
 	// Passing --base <init-sha> forces the older ancestor; since feature still
 	// diverges cleanly, merge should still be clean — we only verify the flag
 	// plumbing works end-to-end.
-	root, buf := buildPrecheckCmd(repo.Dir, "feature", "--base", baseSHA)
+	root, buf := buildPrecheckCmd(t, repo.Dir, "feature", "--base", baseSHA)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("expected clean with explicit base, got: %v\noutput: %s", err, buf.String())
 	}

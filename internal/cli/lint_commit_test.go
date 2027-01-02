@@ -14,7 +14,9 @@ import (
 
 // buildLintCommitCmd wires a minimal cobra tree with the lint-commit command
 // for testing, targeting the given repoDir.
-func buildLintCommitCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildLintCommitCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "verbose output")
@@ -50,7 +52,7 @@ func TestLintCommit_HEAD_Valid(t *testing.T) {
 
 	// Use HEAD~1..HEAD to lint only the last commit, not the initial "initial" commit
 	// created by testutil.NewRepo which does not follow Conventional Commits.
-	root, buf := buildLintCommitCmd(repo.Dir, "HEAD~1..HEAD")
+	root, buf := buildLintCommitCmd(t, repo.Dir, "HEAD~1..HEAD")
 	err := root.Execute()
 	if err != nil {
 		t.Fatalf("expected no error, got: %v\noutput: %s", err, buf.String())
@@ -70,7 +72,7 @@ func TestLintCommit_HEAD_InvalidType(t *testing.T) {
 
 	// Lint only the last commit so the initial "initial" commit from testutil.NewRepo
 	// does not interfere.
-	root, buf := buildLintCommitCmd(repo.Dir, "HEAD~1..HEAD")
+	root, buf := buildLintCommitCmd(t, repo.Dir, "HEAD~1..HEAD")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error for invalid type, got nil")
@@ -94,7 +96,7 @@ func TestLintCommit_RevRange_3(t *testing.T) {
 	repo.WriteFile("c.txt", "c")
 	repo.Commit("fix: correct issue")
 
-	root, buf := buildLintCommitCmd(repo.Dir, "HEAD~3..HEAD")
+	root, buf := buildLintCommitCmd(t, repo.Dir, "HEAD~3..HEAD")
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("expected error for invalid commit, got nil")
@@ -136,7 +138,7 @@ func TestLintCommit_RevRange_SkipsMergeCommits(t *testing.T) {
 	// A real merge commit with git's default non-Conventional header.
 	repo.RunGit("merge", "--no-ff", "-m", "Merge branch 'feat/x'", "feat/x")
 
-	root, buf := buildLintCommitCmd(repo.Dir, base+"..HEAD")
+	root, buf := buildLintCommitCmd(t, repo.Dir, base+"..HEAD")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("expected no lint failure (merge commit should be skipped), got: %v\noutput: %s", err, buf.String())
 	}
@@ -156,7 +158,7 @@ func TestLintCommit_File(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, buf := buildLintCommitCmd(repo.Dir, "--file", msgFile)
+	root, buf := buildLintCommitCmd(t, repo.Dir, "--file", msgFile)
 	err := root.Execute()
 	if err != nil {
 		t.Fatalf("expected no error, got: %v\noutput: %s", err, buf.String())
@@ -178,7 +180,7 @@ func TestLintCommit_File_WithComments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, buf := buildLintCommitCmd(repo.Dir, "--file", msgFile)
+	root, buf := buildLintCommitCmd(t, repo.Dir, "--file", msgFile)
 	err := root.Execute()
 	if err != nil {
 		t.Fatalf("expected no error (comments should be stripped), got: %v\noutput: %s", err, buf.String())
@@ -200,7 +202,7 @@ func TestLintCommit_Staged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, buf := buildLintCommitCmd(repo.Dir, "--staged")
+	root, buf := buildLintCommitCmd(t, repo.Dir, "--staged")
 	err := root.Execute()
 	if err != nil {
 		t.Fatalf("expected no error, got: %v\noutput: %s", err, buf.String())

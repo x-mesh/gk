@@ -440,7 +440,9 @@ func TestParseJSONLog(t *testing.T) {
 // buildLogCmd returns a fresh cobra command tree rooted at a test root,
 // with the log subcommand attached. We wire it manually to avoid touching
 // the package-level rootCmd and its persistent flags.
-func buildLogCmd(repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+func buildLogCmd(t *testing.T, repoDir string, extraArgs ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	// Use a minimal root so we can set --repo without side effects.
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "path to git repo")
@@ -488,7 +490,7 @@ func TestLogIntegration_PlainOutput(t *testing.T) {
 	repo.WriteFile("c.txt", "gamma")
 	sha3 := repo.Commit("commit three")
 
-	root, buf := buildLogCmd(repo.Dir, "--format=%H")
+	root, buf := buildLogCmd(t, repo.Dir, "--format=%H")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("runLog error: %v", err)
 	}
@@ -515,7 +517,7 @@ func TestLogIntegration_LimitFlag(t *testing.T) {
 	repo.WriteFile("c.txt", "gamma")
 	repo.Commit("commit three")
 
-	root, buf := buildLogCmd(repo.Dir, "--format=%H", "-n", "1")
+	root, buf := buildLogCmd(t, repo.Dir, "--format=%H", "-n", "1")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("runLog error: %v", err)
 	}
@@ -529,6 +531,7 @@ func TestLogIntegration_LimitFlag(t *testing.T) {
 
 // TestLogIntegration_JSONOutput verifies --json produces a valid JSON array with 3 elements.
 func TestLogIntegration_JSONOutput(t *testing.T) {
+	restoreGlobalFlags(t)
 	if testing.Short() {
 		t.Skip("integration test skipped in short mode")
 	}

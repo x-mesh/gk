@@ -53,6 +53,7 @@ func setupTwoPickRebaseConflict(t *testing.T) *testutil.Repo {
 // the given flag overrides, restoring flags afterwards.
 func runResolveCmd(t *testing.T, repoDir string, out *bytes.Buffer, flags map[string]string) error {
 	t.Helper()
+	restoreGlobalFlags(t)
 	cmd, _, _ := rootCmd.Find([]string{"resolve"})
 	for k, v := range flags {
 		if err := cmd.Flags().Set(k, v); err != nil {

@@ -131,7 +131,9 @@ func TestAppendEditorTarget_Unknown(t *testing.T) {
 
 // buildEditConflictCmd builds a fresh cobra.Command that mirrors init() but
 // allows the test to set flags programmatically and capture stdout.
-func buildEditConflictCmd(repoDir string) *cobra.Command {
+func buildEditConflictCmd(t *testing.T, repoDir string) *cobra.Command {
+	t.Helper()
+	restoreGlobalFlags(t)
 	cmd := &cobra.Command{
 		Use:  "edit-conflict",
 		RunE: runEditConflict,
@@ -147,7 +149,7 @@ func buildEditConflictCmd(repoDir string) *cobra.Command {
 func TestRunEditConflict_NoConflicts(t *testing.T) {
 	r := testutil.NewRepo(t)
 
-	cmd := buildEditConflictCmd(r.Dir)
+	cmd := buildEditConflictCmd(t, r.Dir)
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 
@@ -173,7 +175,7 @@ func TestRunEditConflict_List(t *testing.T) {
 	r.Commit("main change")
 	_, _ = r.TryGit("merge", "feat")
 
-	cmd := buildEditConflictCmd(r.Dir)
+	cmd := buildEditConflictCmd(t, r.Dir)
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	if err := cmd.Flags().Set("list", "true"); err != nil {
@@ -213,7 +215,7 @@ func TestRunEditConflict_EditorSmoke(t *testing.T) {
 	r.Commit("main change")
 	_, _ = r.TryGit("merge", "feat")
 
-	cmd := buildEditConflictCmd(r.Dir)
+	cmd := buildEditConflictCmd(t, r.Dir)
 	cmd.SetOut(os.Stdout)
 	if err := cmd.Flags().Set("editor", trueBin); err != nil {
 		t.Fatal(err)

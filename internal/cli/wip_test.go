@@ -13,7 +13,9 @@ import (
 	"github.com/x-mesh/gk/internal/testutil"
 )
 
-func buildWipCmd(repoDir string, use string) (*cobra.Command, *bytes.Buffer) {
+func buildWipCmd(t *testing.T, repoDir string, use string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	restoreGlobalFlags(t)
 	testRoot := &cobra.Command{Use: "gk", SilenceUsage: true, SilenceErrors: true}
 	testRoot.PersistentFlags().StringVar(&flagRepo, "repo", repoDir, "")
 	testRoot.PersistentFlags().BoolVar(&flagVerbose, "verbose", false, "")
@@ -44,7 +46,7 @@ func TestWip_CommitsThenUnwipRestores(t *testing.T) {
 	repo.WriteFile("wip.txt", "work in progress\n")
 
 	// gk wip
-	root, buf := buildWipCmd(repo.Dir, "wip")
+	root, buf := buildWipCmd(t, repo.Dir, "wip")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("wip: %v\nout: %s", err, buf.String())
 	}
@@ -54,7 +56,7 @@ func TestWip_CommitsThenUnwipRestores(t *testing.T) {
 	}
 
 	// gk unwip
-	root2, buf2 := buildWipCmd(repo.Dir, "unwip")
+	root2, buf2 := buildWipCmd(t, repo.Dir, "unwip")
 	if err := root2.Execute(); err != nil {
 		t.Fatalf("unwip: %v\nout: %s", err, buf2.String())
 	}
@@ -78,7 +80,7 @@ func TestWip_DryRunCommitsNothing(t *testing.T) {
 	repo := testutil.NewRepo(t)
 	repo.WriteFile("wip.txt", "work in progress\n")
 
-	root, buf := buildWipCmd(repo.Dir, "wip")
+	root, buf := buildWipCmd(t, repo.Dir, "wip")
 	flagDryRun = true // set AFTER the builder: flag registration resets it
 	t.Cleanup(func() { flagDryRun = false })
 	if err := root.Execute(); err != nil {
@@ -102,7 +104,7 @@ func TestWip_CleanTreeIsNoop(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 
-	root, buf := buildWipCmd(repo.Dir, "wip")
+	root, buf := buildWipCmd(t, repo.Dir, "wip")
 	if err := root.Execute(); err != nil {
 		t.Fatalf("wip on clean tree: %v", err)
 	}
@@ -118,7 +120,7 @@ func TestUnwip_RefusesOnNonWip(t *testing.T) {
 	}
 	repo := testutil.NewRepo(t)
 
-	root, _ := buildWipCmd(repo.Dir, "unwip")
+	root, _ := buildWipCmd(t, repo.Dir, "unwip")
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "not a wip") {
 		t.Errorf("expected 'not a wip' error, got: %v", err)

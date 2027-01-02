@@ -181,7 +181,7 @@ func TestRefresh_IgnoresLocalRefNamedLikeRemote(t *testing.T) {
 				shadowRemoteRef(t, downstream, kind, "origin/main")
 				downstream.Checkout(current)
 
-				root, buf := buildRefreshCmd(downstream.Dir, "main")
+				root, buf := buildRefreshCmd(t, downstream.Dir, "main")
 				if err := root.Execute(); err != nil {
 					t.Fatalf("refresh: %v\n%s", err, buf)
 				}
